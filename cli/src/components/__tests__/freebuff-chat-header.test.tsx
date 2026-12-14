@@ -70,9 +70,7 @@ test.each([130, 42])(
     expect(frame).toContain('5:00/5:00 hours remaining')
     expect(frame).not.toContain('/history')
     expect(frame).not.toContain('/dashboard')
-    expect(frame.split('\n')[0]!.trim()).toStartWith(
-      width === 130 ? '███████' : 'Freebuff',
-    )
+    expect(frame.split('\n')[0]!.trim()).toStartWith('Freebuff')
     expect(frame).not.toContain('─ Freebuff ')
     rememberReferral({
       status: 'none',

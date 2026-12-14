@@ -186,7 +186,7 @@ describe.skipIf(!binaryExists)('Freebuff Binary Smoke Tests', () => {
     })
 
     test(
-      'displays Freebuff ASCII logo on startup',
+      'displays the Freebuff title on startup',
       async () => {
         sessionName = `freebuff-smoke-${Date.now()}`
 
@@ -203,34 +203,26 @@ describe.skipIf(!binaryExists)('Freebuff Binary Smoke Tests', () => {
           BINARY_PATH,
         ])
 
-        // Poll until the title screen renders (ASCII art uses block chars)
+        // Poll until the title screen renders (the plain brand name).
         let cleanOutput = ''
         for (let attempt = 0; attempt < 20; attempt++) {
           await sleep(500)
           const raw = await tmux(['capture-pane', '-t', sessionName, '-p'])
           cleanOutput = stripAnsiCodes(raw)
 
-          // Block characters from the ASCII logo indicate the title screen rendered
-          if (cleanOutput.includes('██')) break
+          if (cleanOutput.includes('Freebuff')) break
         }
 
         // Bail with a descriptive error if the title screen never appeared
-        if (!cleanOutput.includes('██')) {
+        if (!cleanOutput.includes('Freebuff')) {
           throw new Error(
             `Freebuff title screen did not render within 10s. Captured output:\n${cleanOutput}`,
           )
         }
 
-        // Verify it's the FREEBUFF logo, not CODEBUFF.
-        // The Freebuff 'F' character's third line starts with the crossbar:
-        //   █████╗  ██████╔╝
-        // whereas Codebuff 'C' has:
-        //   ██║     ██║   ██║
-        // We check for the F + R pattern on line 3 of the logo.
-        expect(cleanOutput).toContain('█████╗  ██████╔╝')
-
-        // The Codebuff logo's distinctive C+O opening should NOT appear
-        expect(cleanOutput).not.toContain('██╔════╝██╔═══██╗')
+        // The fork shows the brand name as text; the block-character art is gone.
+        expect(cleanOutput).toContain('Freebuff')
+        expect(cleanOutput).not.toContain('██')
       },
       TIMEOUT_MS,
     )

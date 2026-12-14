@@ -22,10 +22,6 @@ import {
   freebuffPausedPlanMessage,
 } from './freebuff-paused-plan-notice'
 import { FreebuffReferralBanner } from './freebuff-referral-banner'
-import {
-  FREEBUFF_WORDMARK,
-  FREEBUFF_WORDMARK_COMPACT,
-} from '../utils/freebuff-wordmark'
 import { CLI_DISPLAY_AD_PLACEMENT_IDS } from '../ads/display-ads'
 import { useTheme } from '../hooks/use-theme'
 import { useTerminalDimensions } from '../hooks/use-terminal-dimensions'
@@ -58,13 +54,6 @@ function DailyMeterLine({ daily }: { daily: FreebuffFreebucksWindow }) {
   )
 }
 
-const wordmarkVariants = [FREEBUFF_WORDMARK, FREEBUFF_WORDMARK_COMPACT].map(
-  (text) => ({
-    text,
-    width: Math.max(...text.split('\n').map((line) => line.length)),
-  }),
-)
-
 export function FreebuffChatHeader({
   session,
   lastRefund = null,
@@ -92,9 +81,6 @@ export function FreebuffChatHeader({
     enabled: FREEBUFF_ENABLE_STREAK_IN_UI,
   })
   const width = Math.max(16, Math.min(68, terminalWidth - 5))
-  // Use the panel's padded width budget so the wordmark stays whole on resize.
-  const wordmark =
-    wordmarkVariants.find((variant) => variant.width <= width)?.text ?? 'Freebuff'
   const tier =
     session && 'accessTier' in session ? (session.accessTier ?? 'full') : 'full'
   const referral = getReferralInfo(session)
@@ -207,7 +193,7 @@ export function FreebuffChatHeader({
       }}
     >
       <text style={{ fg: theme.foreground, wrapMode: 'none', marginBottom: 1 }}>
-        {wordmark}
+        Freebuff
       </text>
       {/* Before the session loads, or with nothing to report, no empty frame. */}
       {lines.length > 0 && (
