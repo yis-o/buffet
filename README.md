@@ -1,3 +1,13 @@
+# buffet
+
+Buffet — a custom client for Freebuff's agent engine.
+
+## What Buffet is
+
+Buffet is a custom client. It runs on Freebuff's agent engine and its free models. It uses the normal Freebuff sign-in. The owner can change the interface freely. The windowed Freebuff Desktop app is not part of this repository. Only the terminal client is here. The text below is the upstream Freebuff README.
+
+---
+
 # Freebuff
 
 English | [简体中文](./README.zh-CN.md)
