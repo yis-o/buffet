@@ -30,6 +30,11 @@ const modelFreeEl = $('modelFree')
 const modelMenu = $('modelMenu')
 const modelList = $('modelList')
 const modelNote = $('modelNote')
+const effortBtn = $('effortBtn')
+const effortNameEl = $('effortName')
+const effortMenu = $('effortMenu')
+const effortList = $('effortList')
+const effortNote = $('effortNote')
 
 const projectBtn = $('projectBtn')
 const projectMenu = $('projectMenu')
@@ -71,6 +76,20 @@ const deleteConfirm = $('deleteConfirm')
 const FOLDER_KEY = 'buffet.folder'
 const LAST_KEY = 'buffet.lastSession'
 const MODEL_KEY = 'buffet.model'
+const EFFORT_KEY = 'buffet.effort'
+const EFFORT_WORDS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+const EFFORT_LABELS = {
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Balanced',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  ultra: 'Ultra',
+}
+const DEFAULT_EFFORT = 'high'
+// Rungs that need a paid plan on a limited free account.
+const PAID_EFFORTS = new Set(['max', 'ultra'])
 const SESSIONS_NOTE_DEFAULT = sessionsNote.textContent.trim()
 const FALLBACK_MODEL = {
   id: 'deepseek/deepseek-v4-flash',
@@ -116,6 +135,7 @@ let modelSource = 'fixed'
 let defaultModelId = ''
 let currentModelId = readSavedModel()
 let staleSavedModel = ''
+let currentEffort = readSavedEffort()
 let modelNoteText = 'Freebuff gives these models to your account.'
 
 /* ---------- Icons ---------- */
@@ -192,6 +212,130 @@ function storeModel(id) {
     if (id) localStorage.setItem(MODEL_KEY, id)
     else localStorage.removeItem(MODEL_KEY)
   } catch {}
+}
+
+/* ---------- Effort chip and menu ---------- */
+
+function readSavedEffort() {
+  try {
+    const word = String(localStorage.getItem(EFFORT_KEY) || '').trim().toLowerCase()
+    return EFFORT_WORDS.includes(word) ? word : DEFAULT_EFFORT
+  } catch {
+    return DEFAULT_EFFORT
+  }
+}
+
+function storeEffort(word) {
+  try {
+    if (word) localStorage.setItem(EFFORT_KEY, word)
+    else localStorage.removeItem(EFFORT_KEY)
+  } catch {}
+}
+
+function effortLabel(word, ladder) {
+  // DeepSeek V4's ladder names differ: minimal is Instant, low is Balanced.
+  if (ladder && ladder.includes('minimal') && !ladder.includes('medium')) {
+    if (word === 'minimal') return 'Instant'
+    if (word === 'low') return 'Balanced'
+  }
+  return EFFORT_LABELS[word] || word
+}
+
+function validEffort(word) {
+  const value = String(word || '').trim().toLowerCase()
+  return EFFORT_WORDS.includes(value) ? value : ''
+}
+
+/** Levels the current model offers, ascending. A fixed level is the only row. */
+function effortLadder(model) {
+  const m = model || currentModel() || FALLBACK_MODEL
+  const ladder = (Array.isArray(m.efforts) ? m.efforts : [])
+    .map((word) => validEffort(word))
+    .filter(Boolean)
+  if (ladder.length) return [...new Set(ladder)]
+  const fixed = validEffort(m.fixedEffort)
+  return fixed ? [fixed] : [DEFAULT_EFFORT]
+}
+
+/** The free level for this model: high where offered, else its own default. */
+function defaultEffortFor(model) {
+  const ladder = effortLadder(model)
+  if (ladder.includes(DEFAULT_EFFORT)) return DEFAULT_EFFORT
+  const m = model || currentModel() || FALLBACK_MODEL
+  const own = validEffort(m.defaultEffort)
+  if (own && ladder.includes(own)) return own
+  return ladder[0]
+}
+
+function clampEffort(word, model) {
+  const wanted = validEffort(word)
+  if (!wanted) return defaultEffortFor(model)
+  const ladder = effortLadder(model)
+  if (ladder.includes(wanted)) return wanted
+  const rank = (w) => EFFORT_WORDS.indexOf(w)
+  let best = ''
+  for (const rung of ladder) {
+    if (rank(rung) <= rank(wanted) && (!best || rank(rung) > rank(best))) best = rung
+  }
+  if (best) return best
+  return ladder.reduce((lowest, rung) => (rank(rung) < rank(lowest) ? rung : lowest))
+}
+
+function ensureCurrentEffort() {
+  currentEffort = clampEffort(currentEffort, currentModel())
+  storeEffort(currentEffort)
+}
+
+function renderEffortChip() {
+  const model = currentModel()
+  const ladder = effortLadder(model)
+  effortNameEl.textContent = effortLabel(currentEffort, ladder)
+  effortBtn.title = `Effort: ${effortLabel(currentEffort, ladder)}`
+  effortBtn.setAttribute('aria-label', `Effort: ${effortLabel(currentEffort, ladder)}. Choose an effort`)
+}
+
+function closeEffortMenu() {
+  if (effortMenu.hidden) return
+  effortMenu.hidden = true
+  effortBtn.setAttribute('aria-expanded', 'false')
+}
+
+function renderEffortMenu() {
+  effortList.textContent = ''
+  const model = currentModel()
+  const ladder = effortLadder(model)
+  const freeLevel = defaultEffortFor(model)
+  for (const word of ladder) {
+    const button = el('button', 'model-option')
+    button.type = 'button'
+    button.setAttribute('role', 'menuitemradio')
+    button.setAttribute('aria-checked', String(word === currentEffort))
+    button.append(el('span', 'model-option-name', effortLabel(word, ladder)))
+    if (word === freeLevel) button.append(el('span', 'free-tag', 'Free'))
+    else if (PAID_EFFORTS.has(word)) button.append(el('span', 'free-tag', 'Paid'))
+    const tick = el('span', 'model-tick')
+    if (word === currentEffort) tick.append(icon('check'))
+    button.append(tick)
+    const choice = word
+    button.addEventListener('click', () => chooseEffort(choice))
+    effortList.append(button)
+  }
+  effortNote.textContent = 'Levels marked Free work on a free plan. Max needs a paid plan.'
+}
+
+function chooseEffort(word) {
+  currentEffort = clampEffort(word, currentModel())
+  storeEffort(currentEffort)
+  closeEffortMenu()
+  renderEffortChip()
+  renderEffortMenu()
+}
+
+function openEffortMenu() {
+  closeModelMenu()
+  renderEffortMenu()
+  effortMenu.hidden = false
+  effortBtn.setAttribute('aria-expanded', 'true')
 }
 
 function findModel(id) {
@@ -290,12 +434,16 @@ function chooseModel(id) {
   currentModelId = id
   staleSavedModel = ''
   storeModel(id)
+  ensureCurrentEffort()
   closeModelMenu()
   renderModelChip()
   renderModelMenu()
+  renderEffortChip()
+  renderEffortMenu()
 }
 
 function openModelMenu() {
+  closeEffortMenu()
   renderModelMenu()
   modelMenu.hidden = false
   modelBtn.setAttribute('aria-expanded', 'true')
@@ -322,6 +470,11 @@ async function loadModels() {
       legacyIds: Array.isArray(model.legacyIds)
         ? model.legacyIds.map((item) => String(item || '')).filter(Boolean)
         : [],
+      efforts: Array.isArray(model.efforts)
+        ? model.efforts.map((item) => validEffort(item)).filter(Boolean)
+        : [],
+      defaultEffort: validEffort(model.defaultEffort),
+      fixedEffort: validEffort(model.fixedEffort),
     })).filter((model) => model.id)
     if (!models.length) throw new Error('Model list is empty.')
     defaultModelId =
@@ -339,8 +492,11 @@ async function loadModels() {
   }
   modelsLoaded = true
   ensureCurrentModel()
+  ensureCurrentEffort()
   renderModelChip()
   renderModelMenu()
+  renderEffortChip()
+  renderEffortMenu()
 }
 
 function applyFolder(path, options = {}) {
@@ -470,6 +626,7 @@ function showView(name) {
   menuBtn.setAttribute('aria-expanded', String(name === 'sessions'))
   closeProjectMenu()
   closeModelMenu()
+  closeEffortMenu()
   closeSessionMenus()
   if (name !== 'sessions') lastMain = name
   if (name === 'session') renderCurrentSession(true)
@@ -1222,6 +1379,7 @@ async function startStream(id, prompt, cwd) {
         cwd,
         sessionId: id,
         ...(currentModelId ? { model: currentModelId } : {}),
+        ...(currentEffort ? { effort: currentEffort } : {}),
         ...(staleSavedModel ? { savedModel: staleSavedModel } : {}),
       }),
     })
@@ -1390,19 +1548,36 @@ function applySessionModel(session) {
     session && session.model && typeof session.model.key === 'string'
       ? session.model.key
       : ''
-  if (!saved || !modelsLoaded) return
-  const found = findModel(saved)
-  if (found) {
-    staleSavedModel = ''
-    currentModelId = found.id
-    storeModel(found.id)
-  } else if (saved !== currentModelId) {
-    staleSavedModel = saved
-    const preferred = preferredModel()
-    if (preferred) currentModelId = preferred.id
+  if (!modelsLoaded) {
+    if (session && typeof session.effort === 'string') {
+      currentEffort = clampEffort(session.effort, currentModel())
+      storeEffort(currentEffort)
+      renderEffortChip()
+    }
+    return
+  }
+  if (saved) {
+    const found = findModel(saved)
+    if (found) {
+      staleSavedModel = ''
+      currentModelId = found.id
+      storeModel(found.id)
+    } else if (saved !== currentModelId) {
+      staleSavedModel = saved
+      const preferred = preferredModel()
+      if (preferred) currentModelId = preferred.id
+    }
+  }
+  if (session && typeof session.effort === 'string') {
+    currentEffort = clampEffort(session.effort, currentModel())
+    storeEffort(currentEffort)
+  } else {
+    ensureCurrentEffort()
   }
   renderModelChip()
   renderModelMenu()
+  renderEffortChip()
+  renderEffortMenu()
 }
 
 async function openSession(id) {
@@ -1641,8 +1816,11 @@ async function init() {
   await loadStatus()
   await Promise.all([loadModels(), refreshSessions()])
   ensureCurrentModel()
+  ensureCurrentEffort()
   renderModelChip()
   renderModelMenu()
+  renderEffortChip()
+  renderEffortMenu()
   const last = readLastSession()
   if (last && sessions.some((item) => item.id === last)) {
     await openSession(last)
@@ -1689,6 +1867,11 @@ modelBtn.addEventListener('click', () => {
   else closeModelMenu()
 })
 
+effortBtn.addEventListener('click', () => {
+  if (effortMenu.hidden) openEffortMenu()
+  else closeEffortMenu()
+})
+
 projectBtn.addEventListener('click', () => {
   if (projectMenu.hidden) openProjectMenu()
   else closeProjectMenu()
@@ -1720,6 +1903,7 @@ document.addEventListener('click', (event) => {
   }
   if (!event.target.closest('.session-row')) closeSessionMenus()
   if (!event.target.closest('.model-area')) closeModelMenu()
+  if (!event.target.closest('.effort-area')) closeEffortMenu()
 })
 
 document.addEventListener('keydown', (event) => {
@@ -1729,6 +1913,7 @@ document.addEventListener('keydown', (event) => {
   else if (!projectDialog.hidden) closeProjectDialog()
   else if (!projectMenu.hidden) closeProjectMenu()
   else if (!modelMenu.hidden) closeModelMenu()
+  else if (!effortMenu.hidden) closeEffortMenu()
   else closeSessionMenus()
 })
 

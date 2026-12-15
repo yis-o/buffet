@@ -4,6 +4,9 @@ import {
   FREEBUFF_PAUSED_FREE_MODEL_IDS,
   FREEBUFF_PRO_ONLY_EVERY_SURFACE_MODEL_IDS,
   SUPPORTED_FREEBUFF_MODELS,
+  getFreebuffModelDefaultEffort,
+  getFreebuffModelEfforts,
+  getFreebuffModelReasoningEffort,
 } from '@codebuff/common/constants/freebuff-models'
 import {
   FREEBUFF_RETIRED_MODEL_IDS,
@@ -32,6 +35,15 @@ export interface ModelInfo {
    * these, so the page can still show and send the right model.
    */
   legacyIds?: string[]
+  /**
+   * The effort levels this model offers, ascending. Absent: the model sets
+   * its own level and the effort menu shows only its fixed level.
+   */
+  efforts?: string[]
+  /** Where this model's effort ladder starts when the user has not picked. */
+  defaultEffort?: string
+  /** A fixed effort the model always runs at (no ladder). */
+  fixedEffort?: string
 }
 
 export interface ModelsResponse {
@@ -68,12 +80,22 @@ const FIXED_EXCLUDED = new Set<string>([
  */
 export const FIXED_MODELS: readonly ModelInfo[] = FREEBUFF_MODELS.filter(
   (model) => !FIXED_EXCLUDED.has(model.id),
-).map((model) => ({
-  id: model.id,
-  name: model.displayName,
-  shortName: shortModelName(model.displayName),
-  free: !model.premium,
-}))
+).map((model) => {
+  const ladder = getFreebuffModelEfforts(model.id)
+  const fixed = getFreebuffModelReasoningEffort(model.id)
+  const ownDefault = getFreebuffModelDefaultEffort(model.id)
+  return {
+    id: model.id,
+    name: model.displayName,
+    shortName: shortModelName(model.displayName),
+    free: !model.premium,
+    ...(ladder && ladder.length > 0
+      ? { efforts: [...ladder], ...(ownDefault ? { defaultEffort: ownDefault } : {}) }
+      : fixed
+        ? { fixedEffort: fixed }
+        : {}),
+  }
+})
 
 const COMPILED_ID_BY_DIGEST: ReadonlyMap<string, string> = new Map(
   SUPPORTED_FREEBUFF_MODELS.map((model) => [
@@ -81,6 +103,21 @@ const COMPILED_ID_BY_DIGEST: ReadonlyMap<string, string> = new Map(
     model.id,
   ]),
 )
+
+function validEffortWord(value: unknown): string | undefined {
+  const word = String(value ?? '').trim().toLowerCase()
+  return [
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+    'ultra',
+  ].includes(word)
+    ? word
+    : undefined
+}
 
 function legacyIdsOfRow(row: { legacyDigests?: string[] }): string[] {
   const ids: string[] = []
@@ -121,6 +158,11 @@ function accountModels(catalog: FreebuffModelCatalog): {
   const rows = listableFreebuffCatalogRows(catalog)
   const models: ModelInfo[] = rows.map((row) => {
     const legacyIds = legacyIdsOfRow(row)
+    const fixed = validEffortWord(row.reasoningEffort)
+    const ladder = (row.efforts ?? [])
+      .map((item) => validEffortWord(item))
+      .filter((item): item is string => Boolean(item))
+    const ownDefault = validEffortWord(row.defaultEffort)
     return {
       id: row.key,
       name: row.displayName,
@@ -128,6 +170,11 @@ function accountModels(catalog: FreebuffModelCatalog): {
       // A locked row needs a paid plan. A premium row uses the paid pool.
       free: row.access === 'open' && !row.premium,
       ...(legacyIds.length > 0 ? { legacyIds } : {}),
+      ...(ladder.length > 0
+        ? { efforts: ladder, ...(ownDefault ? { defaultEffort: ownDefault } : {}) }
+        : fixed
+          ? { fixedEffort: fixed }
+          : {}),
     }
   })
   const ids = new Set(models.map((model) => model.id))

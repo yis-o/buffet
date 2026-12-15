@@ -60,6 +60,12 @@ export interface TurnOptions extends TurnHandlers {
   previousRun?: RunState
   /** Catalog key or compiled model id. Omitted: DeepSeek V4.1 Flash. */
   modelId?: string
+  /**
+   * The reasoning effort for this turn (minimal, low, medium, high, xhigh,
+   * max or ultra). Sent in the run metadata as `freebuff_reasoning_effort`,
+   * the key the CLI uses, so the server runs the turn at that level.
+   */
+  effort?: string
 }
 
 const COMPILED_MODELS = {
@@ -186,6 +192,9 @@ export async function runTurn(options: TurnOptions): Promise<RunState> {
       freebuff_instance_id: options.instanceId,
       freebuff_multi_session: '1',
       surface: 'cli',
+      ...(options.effort
+        ? { freebuff_reasoning_effort: options.effort }
+        : {}),
     },
     handleStreamChunk: (chunk) => {
       if (typeof chunk === 'string') options.onText(chunk)

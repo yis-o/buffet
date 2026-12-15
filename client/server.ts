@@ -304,6 +304,7 @@ async function handleChat(request: Request): Promise<Response> {
     cwd?: unknown
     sessionId?: unknown
     model?: unknown
+    effort?: unknown
     savedModel?: unknown
   }
   const prompt = typeof fields.prompt === 'string' ? fields.prompt.trim() : ''
@@ -319,6 +320,15 @@ async function handleChat(request: Request): Promise<Response> {
   ) {
     return json({ error: 'The model must be a string.' }, 400)
   }
+  if (
+    fields.effort !== undefined &&
+    fields.effort !== null &&
+    typeof fields.effort !== 'string'
+  ) {
+    return json({ error: 'The effort must be a string.' }, 400)
+  }
+  const requestedEffort =
+    typeof fields.effort === 'string' ? fields.effort.trim() : ''
   const requestedModel =
     typeof fields.model === 'string' ? fields.model.trim() : ''
   // A saved pick the page could not match to the model list anymore. The page
@@ -338,6 +348,19 @@ async function handleChat(request: Request): Promise<Response> {
   } catch {
     return json({ error: 'Could not check the model list.' }, 500)
   }
+
+  // Resolve the effort against this model before touching the session. An
+  // unknown word is a 400; a known word the model does not offer clamps down
+  // to the closest offered level with a note. No effort sent means the free
+  // default for this model (high where the model offers it).
+  const { resolveEffortChoice } = await import('./src/efforts')
+  const effortChoice = resolveEffortChoice(
+    requestedEffort || undefined,
+    model,
+  )
+  if (!effortChoice.ok) return json({ error: effortChoice.error }, 400)
+  const effort = effortChoice.effort
+  const effortNote = effortChoice.note ?? ''
 
   let session: SessionRecord
   let createdFresh = false
@@ -405,6 +428,7 @@ async function handleChat(request: Request): Promise<Response> {
   // Record the model this session runs on, so the saved session reopens on it
   // and the session file shows the evidence plainly.
   session.model = { key: model.id, name: model.name, free: model.free }
+  session.effort = effort
   const savedModelNote =
     savedModel &&
     savedModel !== model.id &&
@@ -481,6 +505,12 @@ async function handleChat(request: Request): Promise<Response> {
           send('notice', { message: savedModelNote })
         }
 
+        if (effortNote) {
+          addNote(session, effortNote, 'notice')
+          queueSave()
+          send('notice', { message: effortNote })
+        }
+
         send('status', { state: 'signing in' })
         const { readToken } = await import('./src/auth')
         const auth = await readToken()
@@ -506,6 +536,7 @@ async function handleChat(request: Request): Promise<Response> {
             signal: abort.signal,
             model: model.id,
             modelName: model.name,
+            effort,
           })
         } catch (error) {
           if (abort.signal.aborted) {
@@ -543,6 +574,7 @@ async function handleChat(request: Request): Promise<Response> {
             prompt,
             instanceId,
             modelId: model.id,
+            effort,
             signal: abort.signal,
             previousRun: session.runState,
             onText: (text) => {

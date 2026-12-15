@@ -23,6 +23,12 @@ export interface FreeSessionOptions {
   model?: string
   /** Display name of the chosen model, for log lines and error text. */
   modelName?: string
+  /**
+   * The effort this turn asks for. Admission sends no effort header (the
+   * engine has none); the value rides in the run metadata. Kept here so the
+   * logs and the refusal hint can name it.
+   */
+  effort?: string
 }
 
 /** The backend root the session API and the SDK both talk to. */
@@ -56,6 +62,7 @@ export async function claimFreeSession(
       logAdmission(record, {
         modelName: options.modelName,
         modelId: runModel,
+        effort: options.effort,
       })
       return { result: record }
     } catch (error) {
@@ -93,7 +100,7 @@ export async function claimFreeSession(
           '[handle]',
         )
         console.warn(
-          `[buffet] admission failed model_key=${runModel} model_name="${options.modelName?.trim() || runModel}" status=${error.errorCode || 'error'} error_code=${error.errorCode || 'none'} message="${safeMessage}"`,
+          `[buffet] admission failed model_key=${runModel} model_name="${options.modelName?.trim() || runModel}" effort=${options.effort?.trim() || 'none'} status=${error.errorCode || 'error'} error_code=${error.errorCode || 'none'} message="${safeMessage}"`,
         )
       }
       throw error
@@ -115,6 +122,7 @@ export async function claimFreeSession(
     admissionErrorText(result, {
       modelName: options.modelName,
       modelId: options.model,
+      effort: options.effort,
     }),
   )
 }
@@ -126,7 +134,7 @@ export async function claimFreeSession(
  */
 export function admissionErrorText(
   result: Record<string, unknown>,
-  options: { modelName?: string; modelId?: string } = {},
+  options: { modelName?: string; modelId?: string; effort?: string } = {},
 ): string {
   const status = String(result.status || 'unknown')
   const message =
@@ -141,9 +149,13 @@ export function admissionErrorText(
     options.modelId?.trim() ||
     'the model you picked'
   if (status === 'model_unavailable') {
-    return detail
+    const base = detail
       ? `Freebuff did not start a session with ${name}. ${detail} Try again, or pick another model.`
       : `Freebuff did not start a session with ${name}. Try again, or pick another model.`
+    if (needsPaidPlanHint(detail, options.effort)) {
+      return `${base} Tip: pick a lower effort from the effort menu next to the model.`
+    }
+    return base
   }
   if (detail) return detail
   if (status === 'model_locked') {
@@ -152,10 +164,23 @@ export function admissionErrorText(
   return `Freebuff did not start a session with ${name} (${status.replace(/_/g, ' ')}). Try again, or pick another model.`
 }
 
+/**
+ * True when the refusal reads as an effort that needs a paid plan, so the
+ * one-line hint can point at the effort menu. The server's own words cover
+ * most cases ("Max needs a paid plan"); the chosen effort being max/ultra is
+ * the fallback signal.
+ */
+function needsPaidPlanHint(detail: string, effort?: string): boolean {
+  if (/needs a paid plan/i.test(detail)) return true
+  if (/(max|ultra) needs/i.test(detail)) return true
+  const word = String(effort ?? '').trim().toLowerCase()
+  return (word === 'max' || word === 'ultra') && /paid plan|effort/i.test(detail)
+}
+
 /** One safe log line for an admission result. It never holds a handle or a token. */
 export function logAdmission(
   result: unknown,
-  options: { modelName?: string; modelId?: string } = {},
+  options: { modelName?: string; modelId?: string; effort?: string } = {},
 ): void {
   const record =
     result && typeof result === 'object'
@@ -180,9 +205,10 @@ export function logAdmission(
     options.modelId?.trim() ||
     'unknown model'
   const key = options.modelId?.trim() || 'unknown key'
+  const effort = options.effort?.trim() || 'none'
   if (status === 'active') {
     console.log(
-      `[buffet] admission ok model_key=${key} model_name="${name}" status=active`,
+      `[buffet] admission ok model_key=${key} model_name="${name}" effort=${effort} status=active`,
     )
     return
   }
@@ -198,7 +224,7 @@ export function logAdmission(
     .filter(Boolean)
     .join(' ')
   console.warn(
-    `[buffet] admission failed model_key=${key} model_name="${name}" status=${status} error_code=${errorCode || 'none'} ${flags} message="${detail}"`,
+        `[buffet] admission failed model_key=${key} model_name="${name}" effort=${effort} status=${status} error_code=${errorCode || 'none'} ${flags} message="${detail}"`,
   )
 }
 

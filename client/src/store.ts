@@ -51,6 +51,8 @@ export interface SessionRecord {
   runState?: RunState
   /** The model this session last ran on, so it reopens on that model. */
   model?: SessionModel
+  /** The effort this session last ran at, so it reopens on that effort. */
+  effort?: string
 }
 
 export interface SessionSummary {
@@ -70,6 +72,7 @@ export interface SessionView {
   messages: StoredMessage[]
   running: boolean
   model?: SessionModel
+  effort?: string
 }
 
 export const DATA_DIR = path.join(import.meta.dir, '..', '.data', 'sessions')
@@ -88,6 +91,21 @@ export function zeroCounts(): ToolCounts {
 
 function sessionFile(id: string): string {
   return path.join(DATA_DIR, `${id}.json`)
+}
+
+const EFFORT_WORDS = new Set([
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+])
+
+function readStoredEffort(value: unknown): string | undefined {
+  const word = String(value ?? '').trim().toLowerCase()
+  return word && EFFORT_WORDS.has(word) ? word : undefined
 }
 
 function readStoredModel(value: unknown): SessionModel | undefined {
@@ -118,6 +136,7 @@ export async function readSession(id: string): Promise<SessionRecord | null> {
     if (!data || data.id !== id) return null
     const now = new Date().toISOString()
     const model = readStoredModel(data.model)
+    const effort = readStoredEffort(data.effort)
     return {
       id,
       title: typeof data.title === 'string' && data.title ? data.title : 'New session',
@@ -127,6 +146,7 @@ export async function readSession(id: string): Promise<SessionRecord | null> {
       messages: Array.isArray(data.messages) ? data.messages : [],
       ...(data.runState ? { runState: data.runState } : {}),
       ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
     }
   } catch (error) {
     console.error(`Could not parse session ${id}:`, error)
@@ -213,5 +233,6 @@ export function toSessionView(session: SessionRecord, running: boolean): Session
     messages: session.messages,
     running,
     ...(session.model ? { model: session.model } : {}),
+    ...(session.effort ? { effort: session.effort } : {}),
   }
 }

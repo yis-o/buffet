@@ -357,13 +357,15 @@ textarea {
   color: var(--dim);
 }
 
-.model-area {
+.model-area,
+.effort-area {
   position: relative;
   flex: none;
   min-width: 0;
 }
 
-.chip.model {
+.chip.model,
+.chip.effort {
   padding: 0;
   border: 0;
   background: transparent;
@@ -372,19 +374,24 @@ textarea {
 }
 
 .chip.model:hover,
-.chip.model[aria-expanded="true"] {
+.chip.model[aria-expanded="true"],
+.chip.effort:hover,
+.chip.effort[aria-expanded="true"] {
   color: var(--text);
 }
 
-.chip.model .ico {
+.chip.model .ico,
+.chip.effort .ico {
   transition: transform 0.15s ease;
 }
 
-.chip.model[aria-expanded="true"] .ico {
+.chip.model[aria-expanded="true"] .ico,
+.chip.effort[aria-expanded="true"] .ico {
   transform: rotate(180deg);
 }
 
-.model-name {
+.model-name,
+.effort-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1565,11 +1572,13 @@ pre code {
     display: none;
   }
 
-  .model-area {
+  .model-area,
+  .effort-area {
     position: static;
   }
 
-  .model-menu {
+  .model-menu,
+  .effort-menu {
     left: 12px;
     right: 12px;
     width: auto;
