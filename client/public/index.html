@@ -1,0 +1,337 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#121212" />
+    <title>Buffet</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <div class="app" id="app" data-view="home">
+      <header class="topbar">
+        <button
+          class="icon-btn"
+          id="menuBtn"
+          type="button"
+          aria-label="Sessions"
+          aria-expanded="false"
+        >
+          <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.5 4h11M2.5 8h11M2.5 12h11" />
+          </svg>
+        </button>
+
+        <svg
+          class="wordmark-small"
+          viewBox="0 0 35 7"
+          shape-rendering="crispEdges"
+          aria-hidden="true"
+        >
+          <g fill="currentColor">
+            <rect x="0" y="0" width="1" height="7" />
+            <rect x="1" y="2" width="4" height="1" />
+            <rect x="4" y="3" width="1" height="3" />
+            <rect x="1" y="6" width="4" height="1" />
+            <rect x="6" y="2" width="1" height="5" />
+            <rect x="10" y="2" width="1" height="5" />
+            <rect x="6" y="6" width="5" height="1" />
+            <rect x="14" y="1" width="1" height="6" />
+            <rect x="14" y="0" width="3" height="1" />
+            <rect x="13" y="2" width="4" height="1" />
+            <rect x="20" y="1" width="1" height="6" />
+            <rect x="20" y="0" width="3" height="1" />
+            <rect x="19" y="2" width="4" height="1" />
+            <rect x="24" y="2" width="5" height="1" />
+            <rect x="24" y="2" width="1" height="5" />
+            <rect x="28" y="3" width="1" height="1" />
+            <rect x="25" y="4" width="4" height="1" />
+            <rect x="25" y="6" width="4" height="1" />
+            <rect x="32" y="0" width="1" height="6" />
+            <rect x="30" y="2" width="5" height="1" />
+            <rect x="32" y="6" width="3" height="1" />
+          </g>
+        </svg>
+
+        <div class="crumbs" id="crumbs" hidden>
+          <span class="crumb-project" id="crumbProject">buffet</span>
+          <span class="crumb-sep" aria-hidden="true">/</span>
+          <span class="crumb-title" id="sessionTitle">New session</span>
+        </div>
+
+        <div class="top-right">
+          <span class="stats" id="stats" hidden>
+            <span id="statsTools">0 tools</span><span class="stats-msgs" id="statsMsgs"></span>
+          </span>
+          <div
+            class="status-pill"
+            id="statusPill"
+            data-state="idle"
+            role="status"
+            aria-live="polite"
+            title=""
+          >
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="statusText">Ready</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="stage">
+        <!-- Home -->
+        <section class="view home" id="homeView">
+          <div class="home-inner">
+            <svg
+              class="wordmark"
+              viewBox="0 0 35 7"
+              shape-rendering="crispEdges"
+              aria-hidden="true"
+            >
+              <g fill="currentColor">
+                <rect x="0" y="0" width="1" height="7" />
+                <rect x="1" y="2" width="4" height="1" />
+                <rect x="4" y="3" width="1" height="3" />
+                <rect x="1" y="6" width="4" height="1" />
+                <rect x="6" y="2" width="1" height="5" />
+                <rect x="10" y="2" width="1" height="5" />
+                <rect x="6" y="6" width="5" height="1" />
+                <rect x="14" y="1" width="1" height="6" />
+                <rect x="14" y="0" width="3" height="1" />
+                <rect x="13" y="2" width="4" height="1" />
+                <rect x="20" y="1" width="1" height="6" />
+                <rect x="20" y="0" width="3" height="1" />
+                <rect x="19" y="2" width="4" height="1" />
+                <rect x="24" y="2" width="5" height="1" />
+                <rect x="24" y="2" width="1" height="5" />
+                <rect x="28" y="3" width="1" height="1" />
+                <rect x="25" y="4" width="4" height="1" />
+                <rect x="25" y="6" width="4" height="1" />
+                <rect x="32" y="0" width="1" height="6" />
+                <rect x="30" y="2" width="5" height="1" />
+                <rect x="32" y="6" width="3" height="1" />
+              </g>
+            </svg>
+
+            <div class="composer-slot" id="homeComposerSlot">
+              <form class="composer" id="composer" autocomplete="off">
+                <textarea
+                  id="prompt"
+                  rows="1"
+                  placeholder="Ask anything about this project..."
+                  aria-label="Message"
+                ></textarea>
+                <div class="composer-row">
+                  <button
+                    class="icon-btn plus"
+                    id="plusBtn"
+                    type="button"
+                    aria-label="Write a message"
+                  >
+                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 3v10M3 8h10" />
+                    </svg>
+                  </button>
+                  <span class="chip" title="Mode is fixed to Build for now">
+                    Build
+                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+                    </svg>
+                  </span>
+                  <span class="chip model" title="Model is fixed to the free DeepSeek Flash agent">
+                    DeepSeek V4.1 Flash
+                    <span class="free-tag">Free</span>
+                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+                    </svg>
+                  </span>
+                  <span class="composer-spacer"></span>
+                  <button id="send" class="send-btn" type="submit" aria-label="Send">
+                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M8 12.5v-9" />
+                      <path d="m4.2 7.3 3.8-3.8 3.8 3.8" />
+                    </svg>
+                  </button>
+                  <button id="stop" class="stop-btn" type="button" aria-label="Stop" hidden>
+                    <span class="stop-square" aria-hidden="true"></span>
+                  </button>
+                </div>
+              </form>
+            </div>
+
+            <div class="project-area">
+              <button
+                class="project-row"
+                id="projectBtn"
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded="false"
+              >
+                <span class="project-left">
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M2.5 4.5h4l1.3 1.5h5.7v6.5h-11z" />
+                  </svg>
+                  <span class="project-name" id="projectName">Project</span>
+                  <svg class="ico chev" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+                  </svg>
+                </span>
+                <span class="project-path" id="projectPath"></span>
+              </button>
+
+              <div class="project-menu" id="projectMenu" role="menu" hidden>
+                <div class="menu-head">
+                  <span class="proj-glyph" aria-hidden="true">b</span>
+                  <span class="menu-title" id="menuProjectName">Project</span>
+                </div>
+                <button class="menu-row" id="menuPath" type="button" title="Edit project folder">
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M2.5 4.5h4l1.3 1.5h5.7v6.5h-11z" />
+                  </svg>
+                  <span class="menu-path" id="menuPathText"></span>
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="m6.5 4 4 4-4 4" />
+                  </svg>
+                </button>
+                <div class="menu-divider"></div>
+                <button class="menu-row" id="editProject" type="button">
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M8 2.5 13 5.4v5.2L8 13.5 3 10.6V5.4z" />
+                    <circle cx="8" cy="8" r="1.6" />
+                  </svg>
+                  <span>Edit project</span>
+                </button>
+              </div>
+            </div>
+
+            <p class="auth-line" hidden></p>
+          </div>
+        </section>
+
+        <!-- Session -->
+        <section class="view session" id="sessionView" hidden>
+          <div class="chat-scroll" id="chatScroll">
+            <div class="chat-col">
+              <div class="empty-session" id="emptySession">
+                No messages yet. Type below to start.
+              </div>
+              <div class="messages" id="messages" aria-live="polite"></div>
+            </div>
+          </div>
+          <footer class="session-foot">
+            <div class="composer-slot" id="sessionComposerSlot"></div>
+            <p class="auth-line" hidden></p>
+          </footer>
+        </section>
+
+        <!-- Sessions home -->
+        <section class="view sessions" id="sessionsView" hidden>
+          <div class="sessions-inner">
+            <div class="search-box">
+              <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="7" cy="7" r="3.8" />
+                <path d="m10 10 3.2 3.2" />
+              </svg>
+              <input
+                id="sessionSearch"
+                type="search"
+                placeholder="Search sessions"
+                autocomplete="off"
+                aria-label="Search sessions"
+              />
+            </div>
+
+            <div class="sessions-grid">
+              <div class="side-col">
+                <div class="side-col-head">
+                  <span>Projects</span>
+                  <button
+                    class="icon-btn small"
+                    id="addProjectBtn"
+                    type="button"
+                    aria-label="Edit project folder"
+                    title="Edit project folder"
+                  >
+                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M2.5 4.5h4l1.3 1.5h5.7v6.5h-11z" />
+                      <path d="M10.5 7.5v4M8.5 9.5h4" />
+                    </svg>
+                  </button>
+                </div>
+                <button class="side-row project-item" id="sideProject" type="button">
+                  <span class="proj-glyph" aria-hidden="true">b</span>
+                  <span class="side-row-text" id="sideProjectName">Project</span>
+                </button>
+                <div class="side-gap"></div>
+                <button
+                  class="side-row"
+                  type="button"
+                  data-note="Settings is not part of this shell yet."
+                >
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="8" cy="8" r="2.2" />
+                    <path
+                      d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9 11 5M5 11l-1.1 1.1"
+                    />
+                  </svg>
+                  <span class="side-row-text">Settings</span>
+                </button>
+                <button
+                  class="side-row"
+                  type="button"
+                  data-note="Help is not part of this shell yet."
+                >
+                  <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                    <circle cx="8" cy="8" r="5.5" />
+                    <path d="M6.3 6.3a1.8 1.8 0 0 1 3.4.8c0 1.2-1.7 1.4-1.7 2.4" />
+                    <circle cx="8" cy="11.4" r="0.5" fill="currentColor" stroke="none" />
+                  </svg>
+                  <span class="side-row-text">Help</span>
+                </button>
+              </div>
+
+              <div class="list-col">
+                <div class="list-head">
+                  <span class="day-label">Today</span>
+                  <button class="new-session" id="newSessionBtn" type="button">
+                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                      <path d="M9.2 2.5H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V9" />
+                      <path d="m7.2 8.8.3-2 4.4-4.4 1.7 1.7-4.4 4.4z" />
+                    </svg>
+                    <span>New session</span>
+                  </button>
+                </div>
+                <div class="session-list" id="sessionList"></div>
+                <p class="empty-search" id="emptySearch" hidden>No sessions match.</p>
+                <p class="side-note" id="sessionsNote">
+                  History is not saved yet. One live chat per server run. New session clears this
+                  view only.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <div class="overlay" id="projectDialog" hidden>
+      <form class="dialog" id="projectForm">
+        <h2>Edit project</h2>
+        <label for="folderInput">Project folder</label>
+        <input
+          id="folderInput"
+          type="text"
+          spellcheck="false"
+          autocomplete="off"
+          autocapitalize="off"
+          placeholder="C:\Users\you\project"
+        />
+        <div class="dialog-actions">
+          <button class="btn-ghost" id="projectCancel" type="button">Cancel</button>
+          <button class="btn-solid" type="submit">Save</button>
+        </div>
+      </form>
+    </div>
+
+    <script src="/app.js"></script>
+  </body>
+</html>
