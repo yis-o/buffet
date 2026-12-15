@@ -31,6 +31,15 @@ export type StoredMessage =
       counts: ToolCounts
     }
 
+export interface SessionModel {
+  /** Catalog key or compiled model id the session last ran on. */
+  key: string
+  /** Full model name at the time of the run. */
+  name: string
+  /** True when the model was not metered by a paid pool or paid plan. */
+  free: boolean
+}
+
 export interface SessionRecord {
   id: string
   title: string
@@ -40,6 +49,8 @@ export interface SessionRecord {
   messages: StoredMessage[]
   /** Engine conversation state, kept so the chat can resume after a restart. */
   runState?: RunState
+  /** The model this session last ran on, so it reopens on that model. */
+  model?: SessionModel
 }
 
 export interface SessionSummary {
@@ -58,6 +69,7 @@ export interface SessionView {
   updatedAt: string
   messages: StoredMessage[]
   running: boolean
+  model?: SessionModel
 }
 
 export const DATA_DIR = path.join(import.meta.dir, '..', '.data', 'sessions')
@@ -78,6 +90,17 @@ function sessionFile(id: string): string {
   return path.join(DATA_DIR, `${id}.json`)
 }
 
+function readStoredModel(value: unknown): SessionModel | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as { key?: unknown; name?: unknown; free?: unknown }
+  if (typeof raw.key !== 'string' || !raw.key.trim()) return undefined
+  return {
+    key: raw.key,
+    name: typeof raw.name === 'string' && raw.name ? raw.name : raw.key,
+    free: raw.free === true,
+  }
+}
+
 export async function readSession(id: string): Promise<SessionRecord | null> {
   if (!isValidSessionId(id)) return null
   let raw: string
@@ -94,6 +117,7 @@ export async function readSession(id: string): Promise<SessionRecord | null> {
     const data = JSON.parse(raw) as Partial<SessionRecord>
     if (!data || data.id !== id) return null
     const now = new Date().toISOString()
+    const model = readStoredModel(data.model)
     return {
       id,
       title: typeof data.title === 'string' && data.title ? data.title : 'New session',
@@ -102,6 +126,7 @@ export async function readSession(id: string): Promise<SessionRecord | null> {
       updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : now,
       messages: Array.isArray(data.messages) ? data.messages : [],
       ...(data.runState ? { runState: data.runState } : {}),
+      ...(model ? { model } : {}),
     }
   } catch (error) {
     console.error(`Could not parse session ${id}:`, error)
@@ -187,5 +212,6 @@ export function toSessionView(session: SessionRecord, running: boolean): Session
     updatedAt: session.updatedAt,
     messages: session.messages,
     running,
+    ...(session.model ? { model: session.model } : {}),
   }
 }

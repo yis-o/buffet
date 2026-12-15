@@ -115,6 +115,7 @@ let modelsLoaded = false
 let modelSource = 'fixed'
 let defaultModelId = ''
 let currentModelId = readSavedModel()
+let staleSavedModel = ''
 let modelNoteText = 'Freebuff gives these models to your account.'
 
 /* ---------- Icons ---------- */
@@ -193,34 +194,55 @@ function storeModel(id) {
   } catch {}
 }
 
+function findModel(id) {
+  if (!id) return null
+  const direct = models.find((model) => model.id === id)
+  if (direct) return direct
+  return (
+    models.find((model) => (model.legacyIds || []).includes(id)) || null
+  )
+}
+
+function preferredModel() {
+  return (
+    models.find((model) => model.id === defaultModelId) ||
+    models.find((model) => model.id === FALLBACK_MODEL.id) ||
+    models[0] ||
+    null
+  )
+}
+
 function currentModel() {
-  const found = currentModelId
-    ? models.find((model) => model.id === currentModelId)
-    : null
+  const found = findModel(currentModelId)
   if (found) return found
   if (!modelsLoaded && currentModelId === FALLBACK_MODEL.id) {
     return FALLBACK_MODEL
   }
-  const preferred =
-    models.find((model) => model.id === defaultModelId) ||
-    models.find((model) => model.id === FALLBACK_MODEL.id) ||
-    models[0]
-  if (preferred) return preferred
-  return FALLBACK_MODEL
+  return preferredModel() || FALLBACK_MODEL
 }
 
 function ensureCurrentModel() {
   if (!models.length) return
-  if (currentModelId && models.some((model) => model.id === currentModelId)) {
+  const current = findModel(currentModelId)
+  if (current) {
+    // A compiled id from the fixed list still names this catalog row. Move to
+    // the row's own id so the chip shows the right model and the send carries it.
+    if (current.id !== currentModelId) {
+      if (staleSavedModel === currentModelId) staleSavedModel = ''
+      currentModelId = current.id
+      storeModel(currentModelId)
+    }
     return
   }
-  const preferred =
-    models.find((model) => model.id === defaultModelId) ||
-    models.find((model) => model.id === FALLBACK_MODEL.id) ||
-    models[0]
-  if (preferred) {
+  if (currentModelId && !staleSavedModel) {
+    // Keep the old pick in memory (and in localStorage) so the next reply can
+    // tell the user it fell back to the default model.
+    staleSavedModel = currentModelId
+  }
+  const preferred = preferredModel()
+  if (preferred && preferred.id !== currentModelId) {
     currentModelId = preferred.id
-    storeModel(currentModelId)
+    if (!staleSavedModel) storeModel(currentModelId)
   }
 }
 
@@ -266,6 +288,7 @@ function renderModelMenu() {
 
 function chooseModel(id) {
   currentModelId = id
+  staleSavedModel = ''
   storeModel(id)
   closeModelMenu()
   renderModelChip()
@@ -296,6 +319,9 @@ async function loadModels() {
       name: String(model.name || model.shortName || model.id || ''),
       shortName: String(model.shortName || model.name || model.id || ''),
       free: Boolean(model.free),
+      legacyIds: Array.isArray(model.legacyIds)
+        ? model.legacyIds.map((item) => String(item || '')).filter(Boolean)
+        : [],
     })).filter((model) => model.id)
     if (!models.length) throw new Error('Model list is empty.')
     defaultModelId =
@@ -1196,8 +1222,15 @@ async function startStream(id, prompt, cwd) {
         cwd,
         sessionId: id,
         ...(currentModelId ? { model: currentModelId } : {}),
+        ...(staleSavedModel ? { savedModel: staleSavedModel } : {}),
       }),
     })
+
+    if (response.ok && staleSavedModel) {
+      // The reply will say the old pick is gone. Remember the default now.
+      staleSavedModel = ''
+      storeModel(currentModelId)
+    }
 
     if (response.status === 401) {
       window.location.href = '/login'
@@ -1352,6 +1385,26 @@ async function pollOnce(id) {
 
 /* ---------- Open / new session ---------- */
 
+function applySessionModel(session) {
+  const saved =
+    session && session.model && typeof session.model.key === 'string'
+      ? session.model.key
+      : ''
+  if (!saved || !modelsLoaded) return
+  const found = findModel(saved)
+  if (found) {
+    staleSavedModel = ''
+    currentModelId = found.id
+    storeModel(found.id)
+  } else if (saved !== currentModelId) {
+    staleSavedModel = saved
+    const preferred = preferredModel()
+    if (preferred) currentModelId = preferred.id
+  }
+  renderModelChip()
+  renderModelMenu()
+}
+
 async function openSession(id) {
   stopPolling()
   let session = streamRuns.has(id) ? sessionCache.get(id) : null
@@ -1369,6 +1422,7 @@ async function openSession(id) {
   currentSession = session
   stopping = false
   openTools.clear()
+  applySessionModel(session)
   applyFolder(session.project, { resetSession: false })
   storeLastSession(id)
   showView('session')

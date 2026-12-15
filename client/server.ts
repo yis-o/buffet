@@ -304,6 +304,7 @@ async function handleChat(request: Request): Promise<Response> {
     cwd?: unknown
     sessionId?: unknown
     model?: unknown
+    savedModel?: unknown
   }
   const prompt = typeof fields.prompt === 'string' ? fields.prompt.trim() : ''
   const cwd = typeof fields.cwd === 'string' ? fields.cwd.trim() : ''
@@ -320,6 +321,11 @@ async function handleChat(request: Request): Promise<Response> {
   }
   const requestedModel =
     typeof fields.model === 'string' ? fields.model.trim() : ''
+  // A saved pick the page could not match to the model list anymore. The page
+  // falls back to the default model and sends the old pick here, so the reply
+  // can say plainly that the old pick is gone.
+  const savedModel =
+    typeof fields.savedModel === 'string' ? fields.savedModel.trim() : ''
 
   // Check the model before touching the session or starting a run. A missing
   // model keeps today's DeepSeek V4.1 Flash default.
@@ -396,6 +402,15 @@ async function handleChat(request: Request): Promise<Response> {
   if (!hadUserMessage && (session.title === 'New session' || !session.title)) {
     session.title = titleFromPrompt(prompt)
   }
+  // Record the model this session runs on, so the saved session reopens on it
+  // and the session file shows the evidence plainly.
+  session.model = { key: model.id, name: model.name, free: model.free }
+  const savedModelNote =
+    savedModel &&
+    savedModel !== model.id &&
+    !(model.legacyIds?.includes(savedModel) ?? false)
+      ? `The saved model "${savedModel}" is no longer available. This reply uses ${model.name}.`
+      : ''
   session.messages.push({
     role: 'user',
     text: prompt,
@@ -458,6 +473,12 @@ async function handleChat(request: Request): Promise<Response> {
           addNote(session, FRESH_NOTICE, 'notice')
           queueSave()
           send('notice', { message: FRESH_NOTICE })
+        }
+
+        if (savedModelNote) {
+          addNote(session, savedModelNote, 'notice')
+          queueSave()
+          send('notice', { message: savedModelNote })
         }
 
         send('status', { state: 'signing in' })

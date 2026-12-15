@@ -3,6 +3,7 @@ import {
   FREEBUFF_MODELS,
   FREEBUFF_PAUSED_FREE_MODEL_IDS,
   FREEBUFF_PRO_ONLY_EVERY_SURFACE_MODEL_IDS,
+  SUPPORTED_FREEBUFF_MODELS,
 } from '@codebuff/common/constants/freebuff-models'
 import {
   FREEBUFF_RETIRED_MODEL_IDS,
@@ -10,6 +11,7 @@ import {
 } from '@codebuff/common/constants/freebuff-model-retirement-schedule'
 import {
   findFreebuffCatalogRowForLegacyId,
+  freebuffLegacyModelDigest,
   listableFreebuffCatalogRows,
 } from '@codebuff/common/types/freebuff-model-catalog'
 
@@ -24,6 +26,12 @@ export interface ModelInfo {
   shortName: string
   /** True when the model is not metered by a paid pool or paid plan. */
   free: boolean
+  /**
+   * Compiled model ids that name this same model. A pick saved before the
+   * account catalog (or while the page used the fixed list) can be one of
+   * these, so the page can still show and send the right model.
+   */
+  legacyIds?: string[]
 }
 
 export interface ModelsResponse {
@@ -67,6 +75,22 @@ export const FIXED_MODELS: readonly ModelInfo[] = FREEBUFF_MODELS.filter(
   free: !model.premium,
 }))
 
+const COMPILED_ID_BY_DIGEST: ReadonlyMap<string, string> = new Map(
+  SUPPORTED_FREEBUFF_MODELS.map((model) => [
+    freebuffLegacyModelDigest(model.id),
+    model.id,
+  ]),
+)
+
+function legacyIdsOfRow(row: { legacyDigests?: string[] }): string[] {
+  const ids: string[] = []
+  for (const digest of row.legacyDigests ?? []) {
+    const id = COMPILED_ID_BY_DIGEST.get(digest)
+    if (id && !ids.includes(id)) ids.push(id)
+  }
+  return ids
+}
+
 function fixedResponse(): ModelsResponse {
   const defaultModel =
     FIXED_MODELS.find((model) => model.id === DEFAULT_FREEBUFF_MODEL_ID)?.id ??
@@ -95,13 +119,17 @@ function accountModels(catalog: FreebuffModelCatalog): {
   expiresAt: number
 } {
   const rows = listableFreebuffCatalogRows(catalog)
-  const models: ModelInfo[] = rows.map((row) => ({
-    id: row.key,
-    name: row.displayName,
-    shortName: shortModelName(row.displayName),
-    // A locked row needs a paid plan. A premium row uses the paid pool.
-    free: row.access === 'open' && !row.premium,
-  }))
+  const models: ModelInfo[] = rows.map((row) => {
+    const legacyIds = legacyIdsOfRow(row)
+    return {
+      id: row.key,
+      name: row.displayName,
+      shortName: shortModelName(row.displayName),
+      // A locked row needs a paid plan. A premium row uses the paid pool.
+      free: row.access === 'open' && !row.premium,
+      ...(legacyIds.length > 0 ? { legacyIds } : {}),
+    }
+  })
   const ids = new Set(models.map((model) => model.id))
 
   const deepseekRow = findFreebuffCatalogRowForLegacyId(
@@ -227,7 +255,11 @@ export async function resolveModelChoice(
   const wanted = String(requested ?? '').trim()
   const target = wanted || data.defaultModel
 
-  let found = data.models.find((model) => model.id === target)
+  let found = data.models.find(
+    (model) =>
+      model.id === target ||
+      (model.legacyIds?.includes(target) ?? false),
+  )
   if (!found && data.source === 'account' && wanted) {
     const { getFreebuffCatalog } = await import(
       '../../cli/src/state/freebuff-catalog-store'
