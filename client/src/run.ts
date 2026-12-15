@@ -140,7 +140,7 @@ export function toolResultDetail(output: unknown): string {
     }
     if (value && typeof value === 'object') {
       const record = value as Record<string, unknown>
-      for (const key of ['message', 'error', 'output', 'result', 'content', 'files', 'paths', 'entries', 'count']) {
+      for (const key of ['message', 'error', 'errorMessage', 'output', 'result', 'content', 'files', 'paths', 'entries', 'count']) {
         if (key in record) walk(record[key], depth + 1)
       }
     }

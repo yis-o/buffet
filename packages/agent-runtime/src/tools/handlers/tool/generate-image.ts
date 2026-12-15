@@ -1,6 +1,7 @@
 import { jsonToolResult } from '@codebuff/common/util/messages'
 
 import { callGenerateImageAPI } from '../../../llm-api/codebuff-web-api'
+import { hostedToolErrorText } from '../../hosted-tool-timeout'
 
 import type { CodebuffToolHandlerFunction } from '../handler-function-type'
 import type {
@@ -33,5 +34,12 @@ export const handleGenerateImage = (async (params: {
     apiKey: params.apiKey,
     env: { clientEnv: params.clientEnv, ciEnv: params.ciEnv },
   })
+  if ('errorMessage' in result) {
+    return {
+      output: jsonToolResult({
+        errorMessage: hostedToolErrorText('generate_image', result.errorMessage),
+      }),
+    }
+  }
   return { output: jsonToolResult(result) }
 }) satisfies CodebuffToolHandlerFunction<'generate_image'>

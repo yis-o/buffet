@@ -1,4 +1,12 @@
 import { endsAgentStepParam, toolNames } from '@codebuff/common/tools/constants'
+import { withHostedToolTimeout } from './hosted-tool-timeout'
+
+export {
+  HOSTED_TOOL_TIMEOUTS_MS,
+  hostedToolErrorText,
+  hostedToolTimeoutMessage,
+  hostedToolTimeoutMs,
+} from './hosted-tool-timeout'
 import { toolParams } from '@codebuff/common/tools/list'
 import { FILE_WRITE_GUARD_EVENT } from '@codebuff/common/util/axiom-only-log'
 import { generateCompactId } from '@codebuff/common/util/string'
@@ -638,27 +646,31 @@ export async function executeToolCall<T extends ToolName>(
     toolCallsToAddToMessageHistory.push(finalToolCall)
   }
 
-  const toolResultPromise = handler({
-    ...params,
-    toolCall: finalToolCall,
-    previousToolCallFinished: readyToRun ?? previousToolCallFinished,
-    writeToClient: onResponseChunk,
-    requestClientToolCall: (async (
-      clientToolCall: ClientToolCall<T extends ClientToolName ? T : never>,
-    ) => {
-      if (params.signal.aborted) {
-        return []
-      }
+  const toolResultPromise = withHostedToolTimeout(
+    toolName,
+    handler({
+      ...params,
+      toolCall: finalToolCall,
+      previousToolCallFinished: readyToRun ?? previousToolCallFinished,
+      writeToClient: onResponseChunk,
+      requestClientToolCall: (async (
+        clientToolCall: ClientToolCall<T extends ClientToolName ? T : never>,
+      ) => {
+        if (params.signal.aborted) {
+          return []
+        }
 
-      const clientToolResult = await requestToolCall({
-        toolCallId: toolCall.toolCallId,
-        userInputId,
-        toolName: clientToolCall.toolName,
-        input: clientToolCall.input,
-      })
-      return clientToolResult.output as CodebuffToolOutput<T>
-    }) as any,
-  })
+        const clientToolResult = await requestToolCall({
+          toolCallId: toolCall.toolCallId,
+          userInputId,
+          toolName: clientToolCall.toolName,
+          input: clientToolCall.input,
+        })
+        return clientToolResult.output as CodebuffToolOutput<T>
+      }) as any,
+    }),
+    params.signal,
+  )
 
   return toolResultPromise.then(async ({ output, creditsUsed }) => {
     if (readyToRun) await previousToolCallFinished
