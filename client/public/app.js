@@ -46,30 +46,57 @@ const sessionSearch = $('sessionSearch')
 const sessionList = $('sessionList')
 const emptySearch = $('emptySearch')
 const newSessionBtn = $('newSessionBtn')
+const allProjectsBtn = $('allProjectsBtn')
 const sideProject = $('sideProject')
 const sideProjectName = $('sideProjectName')
 const addProjectBtn = $('addProjectBtn')
 const sessionsNote = $('sessionsNote')
 const authLines = document.querySelectorAll('.auth-line')
 
+const renameDialog = $('renameDialog')
+const renameForm = $('renameForm')
+const renameInput = $('renameInput')
+const renameCancel = $('renameCancel')
+const deleteDialog = $('deleteDialog')
+const deleteText = $('deleteText')
+const deleteCancel = $('deleteCancel')
+const deleteConfirm = $('deleteConfirm')
+
 const FOLDER_KEY = 'buffet.folder'
+const LAST_KEY = 'buffet.lastSession'
 const SESSIONS_NOTE_DEFAULT = sessionsNote.textContent.trim()
 
 function zeroTools() {
   return { command: 0, read: 0, edit: 0, list: 0, search: 0, web: 0, other: 0 }
 }
 
+function el(tag, className, text) {
+  const node = document.createElement(tag)
+  if (className) node.className = className
+  if (text !== undefined) node.textContent = text
+  return node
+}
+
 let folder = ''
-let busy = false
-let currentReply = null
-let turnHadError = false
+let sessions = []
+const sessionCache = new Map()
+let currentSession = null
+const streamRuns = new Map()
+const sessionStatus = new Map()
+const openTools = new Set()
+let pollTimer = null
+let pollId = null
+let stopping = false
+let sessionFilterAll = false
+let baseStatus = { state: 'idle', detail: '' }
+let sendingDraft = false
+let creatingSession = false
 let view = 'home'
 let lastMain = 'home'
-let sessionTitleValue = 'New session'
-let sessionHasUser = false
-let messageCount = 0
-let totalTools = zeroTools()
 let noteTimer = null
+let renderTimer = null
+let pendingRenameId = null
+let pendingDeleteId = null
 
 /* ---------- Icons ---------- */
 
@@ -82,6 +109,9 @@ const ICONS = {
     '<circle cx="8" cy="8" r="5.5"/><path d="M2.7 8h10.6"/><path d="M8 2.5c1.8 1.6 1.8 9.4 0 11"/><path d="M8 2.5c-1.8 1.6-1.8 9.4 0 11"/>',
   chevron: '<path d="m5 6.5 3 3 3-3"/>',
   tool: '<path d="M4 5.5h8v6H4z"/><path d="M6.5 8h3"/>',
+  dots: '<circle cx="3.2" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r="1" fill="currentColor" stroke="none"/>',
+  rename: '<path d="M3 13l.7-3 6.6-6.6 2.3 2.3L6 12.3z"/><path d="m9.6 4.4 2.3 2.3"/>',
+  trash: '<path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8h5l.5-8"/>',
 }
 
 function icon(name) {
@@ -96,11 +126,38 @@ function icon(name) {
 /* ---------- Folder / project ---------- */
 
 function folderName(path) {
-  const parts = String(path).split(/[\\/]+/).filter(Boolean)
-  return parts.length ? parts[parts.length - 1] : path
+  const parts = String(path || '').split(/[\\/]+/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : String(path || '')
 }
 
-function setFolder(path) {
+function projectGlyph(path) {
+  const name = folderName(path) || 'project'
+  return name.charAt(0).toLowerCase()
+}
+
+function persistFolder() {
+  try {
+    localStorage.setItem(FOLDER_KEY, folder)
+  } catch {}
+}
+
+function storeLastSession(id) {
+  try {
+    if (id) localStorage.setItem(LAST_KEY, id)
+    else localStorage.removeItem(LAST_KEY)
+  } catch {}
+}
+
+function readLastSession() {
+  try {
+    return localStorage.getItem(LAST_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function applyFolder(path, options = {}) {
+  const { resetSession = true } = options
   folder = String(path || '').trim()
   const name = folder ? folderName(folder) : 'Project'
   projectNameEl.textContent = name
@@ -114,8 +171,18 @@ function setFolder(path) {
   menuPathText.textContent = folder
   menuPathBtn.title = folder
   folderInput.value = folder
-  renderSessionList()
-  document.title = sessionTitleValue === 'New session' ? 'Buffet' : `${sessionTitleValue} — Buffet`
+  persistFolder()
+  if (
+    resetSession &&
+    currentSession &&
+    currentSession.project !== folder
+  ) {
+    currentSession = null
+    stopping = false
+    stopPolling()
+    if (view === 'session') showView('home')
+  }
+  updateSessionUi()
 }
 
 function openProjectMenu() {
@@ -152,25 +219,52 @@ const STATE_LABEL = {
   error: 'Error',
 }
 
-function setStatus(state, detail) {
+const ACTIVE_STATES = ['working', 'waiting for a free slot', 'signing in']
+
+function applyPill(state, detail) {
   statusPill.dataset.state = state
   statusText.textContent = STATE_LABEL[state] || state
   statusPill.title = detail || ''
 }
 
+function updateStatusPill() {
+  if (currentSession) {
+    const info = sessionStatus.get(currentSession.id)
+    if (currentSession.running) {
+      const state =
+        info && info.state && info.state !== 'idle' ? info.state : 'working'
+      applyPill(state, info ? info.detail : '')
+      return
+    }
+    if (info && (info.state === 'error' || info.state === 'signed out')) {
+      applyPill(info.state, info.detail)
+      return
+    }
+  }
+  applyPill(baseStatus.state, baseStatus.detail)
+}
+
+function setSessionStatus(id, state, detail) {
+  const prev = sessionStatus.get(id)
+  if (state === 'idle' && prev && prev.state === 'error') return
+  sessionStatus.set(id, { state, detail })
+  if (state === 'signed out' && detail) setAuth(detail)
+  if (currentSession && currentSession.id === id) updateStatusPill()
+}
+
 function setAuth(detail) {
-  for (const el of authLines) {
-    el.textContent = detail || ''
-    el.hidden = !detail
+  for (const node of authLines) {
+    node.textContent = detail || ''
+    node.hidden = !detail
   }
 }
 
-function setBusy(value) {
-  busy = value
-  sendButton.hidden = value
-  stopButton.hidden = !value
-  sendButton.disabled = value
-  stopButton.disabled = !value
+function syncComposer() {
+  const isRunning = Boolean(currentSession && currentSession.running)
+  sendButton.hidden = isRunning
+  stopButton.hidden = !isRunning
+  sendButton.disabled = isRunning
+  stopButton.disabled = !isRunning || stopping
 }
 
 /* ---------- Views ---------- */
@@ -188,9 +282,10 @@ function showView(name) {
   menuBtn.classList.toggle('active', name === 'sessions')
   menuBtn.setAttribute('aria-expanded', String(name === 'sessions'))
   closeProjectMenu()
+  closeSessionMenus()
   if (name !== 'sessions') lastMain = name
+  if (name === 'session') renderCurrentSession(true)
   updateSessionUi()
-  if (name === 'session') scrollToBottom()
 }
 
 function setNote(text) {
@@ -205,81 +300,311 @@ function setNote(text) {
 
 function sumTools(counts) {
   let total = 0
-  for (const key in counts) total += counts[key]
+  for (const key in counts) total += counts[key] || 0
   return total
 }
 
+function sessionTitle() {
+  return (currentSession && currentSession.title) || 'New session'
+}
+
 function updateSessionUi() {
-  sessionTitleEl.textContent = sessionTitleValue
-  const tools = sumTools(totalTools)
+  const title = sessionTitle()
+  sessionTitleEl.textContent = title
+  const projectPath =
+    (currentSession && currentSession.project) || folder || 'Project'
+  crumbProject.textContent = folderName(projectPath) || 'Project'
+
+  const counts = zeroTools()
+  let users = 0
+  if (currentSession) {
+    for (const message of currentSession.messages) {
+      if (message.role === 'user') users += 1
+      else if (message.counts) {
+        for (const key in counts) {
+          counts[key] += message.counts[key] || 0
+        }
+      }
+    }
+  }
+  const tools = sumTools(counts)
   statsTools.textContent = `${tools} tool${tools === 1 ? '' : 's'}`
-  statsMsgs.textContent = ` · ${messageCount} message${messageCount === 1 ? '' : 's'}`
-  emptySession.hidden = messages.children.length > 0
+  statsMsgs.textContent = ` · ${users} message${users === 1 ? '' : 's'}`
+  emptySession.hidden = Boolean(currentSession && currentSession.messages.length > 0)
+  syncComposer()
+  updateStatusPill()
   renderSessionList()
-  document.title = sessionTitleValue === 'New session' ? 'Buffet' : `${sessionTitleValue} — Buffet`
+  document.title =
+    title === 'New session' ? 'Buffet' : `${title} — Buffet`
+}
+
+function dayLabel(iso) {
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const sameDay = (a, b) =>
+    a.getFullYear() === b.getFullYear() &&
+    a.getMonth() === b.getMonth() &&
+    a.getDate() === b.getDate()
+  if (sameDay(date, now)) return 'Today'
+  const yesterday = new Date(now)
+  yesterday.setDate(now.getDate() - 1)
+  if (sameDay(date, yesterday)) return 'Yesterday'
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}
+
+function sortSessions() {
+  sessions.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+}
+
+function summaryFromSession(session, runningOverride) {
+  return {
+    id: session.id,
+    title: session.title,
+    project: session.project,
+    updatedAt: session.updatedAt,
+    running:
+      runningOverride !== undefined
+        ? runningOverride
+        : Boolean(session.running),
+  }
+}
+
+function upsertSummary(session, options = {}) {
+  const { rerender = true } = options
+  const summary = summaryFromSession(session)
+  const index = sessions.findIndex((item) => item.id === session.id)
+  if (index === -1) sessions.push(summary)
+  else sessions[index] = { ...sessions[index], ...summary }
+  sortSessions()
+  if (view === 'sessions' && rerender) renderSessionList()
+}
+
+function removeSummary(id) {
+  sessions = sessions.filter((item) => item.id !== id)
+  if (view === 'sessions') renderSessionList()
+}
+
+function closeSessionMenus() {
+  for (const menu of document.querySelectorAll('.session-menu')) {
+    if (menu.hidden) continue
+    menu.hidden = true
+    const row = menu.closest('.session-row')
+    const button = row && row.querySelector('.session-more')
+    if (button) button.setAttribute('aria-expanded', 'false')
+  }
+}
+
+function menuButton(className, label, iconName, text) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = className
+  button.setAttribute('role', 'menuitem')
+  button.append(icon(iconName), el('span', '', label))
+  return button
 }
 
 function renderSessionList() {
   sessionList.textContent = ''
-  const projectName = folder ? folderName(folder) : 'Project'
-  const item = document.createElement('button')
-  item.type = 'button'
-  item.className = 'session-item'
-  item.dataset.search = `${sessionTitleValue} ${projectName}`.toLowerCase()
+  const query = sessionSearch.value.trim().toLowerCase()
+  const groups = new Map()
 
-  const dot = document.createElement('span')
-  dot.className = 'session-dot'
-  dot.setAttribute('aria-hidden', 'true')
-
-  const glyph = document.createElement('span')
-  glyph.className = 'proj-glyph'
-  glyph.setAttribute('aria-hidden', 'true')
-  glyph.textContent = 'b'
-
-  const title = document.createElement('span')
-  title.className = 'session-item-title'
-  title.textContent = sessionTitleValue
-
-  const sub = document.createElement('span')
-  sub.className = 'session-item-sub'
-  sub.textContent = projectName
-
-  item.append(dot, glyph, title, sub)
-  item.addEventListener('click', () => showView('session'))
-  sessionList.append(item)
-  filterSessions()
-}
-
-function filterSessions() {
-  const q = sessionSearch.value.trim().toLowerCase()
-  let visible = 0
-  for (const item of sessionList.querySelectorAll('.session-item')) {
-    const match = !q || item.dataset.search.includes(q)
-    item.hidden = !match
-    if (match) visible += 1
+  for (const session of sessions) {
+    if (!sessionFilterAll && folder && session.project !== folder) continue
+    const name = folderName(session.project) || 'Project'
+    const haystack = `${session.title} ${name} ${session.project}`.toLowerCase()
+    if (query && !haystack.includes(query)) continue
+    let group = groups.get(session.project)
+    if (!group) {
+      group = { project: session.project, name, sessions: [] }
+      groups.set(session.project, group)
+    }
+    group.sessions.push(session)
   }
-  emptySearch.hidden = visible > 0
+
+  const ordered = [...groups.values()]
+  for (const group of ordered) {
+    group.sessions.sort((a, b) =>
+      String(b.updatedAt).localeCompare(String(a.updatedAt)),
+    )
+  }
+  ordered.sort((a, b) =>
+    String(b.sessions[0]?.updatedAt || '').localeCompare(
+      String(a.sessions[0]?.updatedAt || ''),
+    ),
+  )
+
+  for (const group of ordered) {
+    const wrap = el('div', 'project-group')
+    const head = el('div', 'project-group-head')
+    const glyph = el('span', 'proj-glyph', projectGlyph(group.project))
+    glyph.setAttribute('aria-hidden', 'true')
+    const name = el('span', 'group-name', group.name)
+    const pathEl = el('span', 'group-path', group.project)
+    pathEl.title = group.project
+    head.append(glyph, name, pathEl)
+    wrap.append(head)
+
+    const list = el('div', 'session-list')
+    for (const session of group.sessions) {
+      const row = el('div', 'session-row')
+      row.dataset.id = session.id
+
+      const item = el('button', 'session-item')
+      item.type = 'button'
+      const dot = el('span', 'session-dot')
+      dot.setAttribute('aria-hidden', 'true')
+      const title = el('span', 'session-item-title', session.title || 'New session')
+      title.title = session.title || 'New session'
+      item.append(dot, title)
+
+      if (session.running) {
+        const working = el('span', 'session-working')
+        const spin = el('span', 'spinner')
+        spin.setAttribute('aria-hidden', 'true')
+        working.append(spin, document.createTextNode('Working'))
+        item.append(working)
+      }
+      item.append(el('span', 'session-day', dayLabel(session.updatedAt)))
+      item.addEventListener('click', () => {
+        closeSessionMenus()
+        void openSession(session.id)
+      })
+
+      const more = el('button', 'session-more')
+      more.type = 'button'
+      more.setAttribute('aria-label', 'Session actions')
+      more.setAttribute('aria-expanded', 'false')
+      more.append(icon('dots'))
+
+      const menu = el('div', 'session-menu')
+      menu.hidden = true
+      menu.setAttribute('role', 'menu')
+      const renameButton = menuButton('menu-row', 'Rename', 'rename')
+      const deleteButton = menuButton('menu-row danger', 'Delete', 'trash')
+      renameButton.addEventListener('click', () => {
+        closeSessionMenus()
+        openRenameDialog(session.id, session.title)
+      })
+      deleteButton.addEventListener('click', () => {
+        closeSessionMenus()
+        openDeleteDialog(session.id, session.title)
+      })
+      menu.append(renameButton, deleteButton)
+
+      more.addEventListener('click', (event) => {
+        event.stopPropagation()
+        const willOpen = menu.hidden
+        closeSessionMenus()
+        if (willOpen) {
+          menu.hidden = false
+          more.setAttribute('aria-expanded', 'true')
+        }
+      })
+
+      row.append(item, more, menu)
+      list.append(row)
+    }
+    wrap.append(list)
+    sessionList.append(wrap)
+  }
+
+  const count = sessionList.querySelectorAll('.session-row').length
+  emptySearch.hidden = count > 0
+  emptySearch.textContent = query
+    ? 'No sessions match.'
+    : sessionFilterAll
+      ? 'No sessions yet.'
+      : 'No sessions in this project yet.'
+  allProjectsBtn.setAttribute('aria-pressed', String(sessionFilterAll))
+  allProjectsBtn.classList.toggle('active', sessionFilterAll)
 }
 
-function clearSession() {
-  if (busy) return
-  messages.textContent = ''
-  currentReply = null
-  sessionHasUser = false
-  sessionTitleValue = 'New session'
-  messageCount = 0
-  totalTools = zeroTools()
-  turnHadError = false
-  updateSessionUi()
+/* ---------- Dialog helpers ---------- */
+
+function closeRenameDialog() {
+  renameDialog.hidden = true
+  pendingRenameId = null
 }
 
-/* ---------- Scrolling ---------- */
+function openRenameDialog(id, title) {
+  pendingRenameId = id
+  renameInput.value = title || ''
+  renameDialog.hidden = false
+  renameInput.focus()
+  renameInput.select()
+}
+
+function closeDeleteDialog() {
+  deleteDialog.hidden = true
+  pendingDeleteId = null
+}
+
+function openDeleteDialog(id, title) {
+  pendingDeleteId = id
+  deleteText.textContent = `Delete "${title || 'New session'}"? This removes the saved chat. It cannot be undone.`
+  deleteDialog.hidden = false
+  deleteConfirm.focus()
+}
+
+/* ---------- Server calls ---------- */
+
+async function fetchSession(id) {
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}`)
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return null
+    }
+    if (!response.ok) return null
+    return await response.json()
+  } catch {
+    return null
+  }
+}
+
+async function refreshSessions() {
+  try {
+    const response = await fetch('/api/sessions')
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return
+    }
+    if (!response.ok) return
+    const list = await response.json()
+    if (!Array.isArray(list)) return
+    sessions = list
+    sortSessions()
+    if (view === 'sessions') renderSessionList()
+  } catch {}
+}
+
+async function createSession(project) {
+  const response = await fetch('/api/sessions', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ project }),
+  })
+  if (response.status === 401) {
+    window.location.href = '/login'
+    return null
+  }
+  if (!response.ok) {
+    let message = `Request failed (${response.status}).`
+    try {
+      const body = await response.json()
+      if (body.error) message = body.error
+    } catch {}
+    throw new Error(message)
+  }
+  return await response.json()
+}
+
+/* ---------- Scroll and text rendering ---------- */
 
 function scrollToBottom() {
   chatScroll.scrollTop = chatScroll.scrollHeight
 }
-
-/* ---------- Text rendering (fenced code, inline code, bold) ---------- */
 
 function appendInline(host, text) {
   const parts = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
@@ -301,7 +626,7 @@ function appendInline(host, text) {
 
 function renderText(host, raw) {
   host.textContent = ''
-  const lines = raw.split('\n')
+  const lines = String(raw || '').split('\n')
   let inCode = false
   let codeLang = ''
   let codeLines = []
@@ -358,95 +683,26 @@ function renderText(host, raw) {
   else flushText()
 }
 
-/* ---------- Messages ---------- */
-
-function addUserMessage(text) {
-  const box = document.createElement('div')
-  box.className = 'msg user'
-  box.textContent = text
-  messages.append(box)
-  messageCount += 1
-  updateSessionUi()
-  scrollToBottom()
-  return box
-}
-
-function ensureReply() {
-  if (currentReply) return currentReply
-  const root = document.createElement('div')
-  root.className = 'msg agent'
-
-  const used = document.createElement('div')
-  used.className = 'used-line'
-  used.hidden = true
-
-  const working = document.createElement('div')
-  working.className = 'working-line'
-  working.hidden = !busy
-  const spin = document.createElement('span')
-  spin.className = 'spinner'
-  spin.setAttribute('aria-hidden', 'true')
-  working.append(spin, document.createTextNode('Working'))
-
-  const body = document.createElement('div')
-  body.className = 'agent-body'
-
-  root.append(used, working, body)
-  messages.append(root)
-  emptySession.hidden = true
-  scrollToBottom()
-  currentReply = {
-    root,
-    used,
-    working,
-    body,
-    segments: [],
-    counts: zeroTools(),
-    hasContent: false,
-  }
-  return currentReply
-}
-
-function appendText(text) {
-  if (!text) return
-  const reply = ensureReply()
-  let segment = reply.segments[reply.segments.length - 1]
-  if (!segment || segment.type !== 'text') {
-    const host = document.createElement('div')
-    host.className = 'agent-text'
-    reply.body.append(host)
-    segment = { type: 'text', raw: '', host }
-    reply.segments.push(segment)
-  }
-  segment.raw += text
-  reply.hasContent = true
-  renderText(segment.host, segment.raw)
-  scrollToBottom()
-}
-
-function addLineNote(text, className) {
-  const reply = ensureReply()
-  const line = document.createElement('div')
-  line.className = `line-note ${className}`
-  line.textContent = text
-  reply.body.append(line)
-  reply.segments.push({ type: 'note' })
-  reply.hasContent = true
-  scrollToBottom()
-}
-
-/* ---------- Tool rows ---------- */
+/* ---------- Tool rows and used line ---------- */
 
 function toolKind(name) {
   const n = String(name || '').toLowerCase()
-  if (/terminal|command|bash|shell|exec/.test(n)) return { label: 'Command', icon: 'terminal', key: 'command' }
+  if (/terminal|command|bash|shell|exec/.test(n)) {
+    return { label: 'Command', icon: 'terminal', key: 'command' }
+  }
   if (/read|view/.test(n)) return { label: 'Read file', icon: 'file', key: 'read' }
   if (/write|edit|replace|patch|create|delete|remove|rename|move/.test(n)) {
     return { label: 'Edit file', icon: 'edit', key: 'edit' }
   }
-  if (/glob|list|dir/.test(n)) return { label: 'List files', icon: 'file', key: 'list' }
-  if (/search|grep|find|query/.test(n)) return { label: 'Search', icon: 'search', key: 'search' }
-  if (/web|fetch|browse|http/.test(n)) return { label: 'Web', icon: 'globe', key: 'web' }
+  if (/glob|list|dir/.test(n)) {
+    return { label: 'List files', icon: 'file', key: 'list' }
+  }
+  if (/search|grep|find|query/.test(n)) {
+    return { label: 'Search', icon: 'search', key: 'search' }
+  }
+  if (/web|fetch|browse|http/.test(n)) {
+    return { label: 'Web', icon: 'globe', key: 'web' }
+  }
   if (/think|plan/.test(n)) return { label: 'Think', icon: 'tool', key: 'other' }
   return { label: String(name || 'Tool'), icon: 'tool', key: 'other' }
 }
@@ -463,38 +719,21 @@ function buildUsed(counts) {
   return parts.length ? `Used ${parts.join(', ')}` : ''
 }
 
-function updateUsedLine(reply) {
-  const text = buildUsed(reply.counts)
-  reply.used.textContent = text
-  reply.used.hidden = !text
-}
-
-function addToolRow(name, detail) {
-  const reply = ensureReply()
+function buildToolRow(name, detail, key) {
   const kind = toolKind(name)
-  totalTools[kind.key] += 1
-  reply.counts[kind.key] += 1
-  reply.hasContent = true
-  updateUsedLine(reply)
+  const row = el('div', 'tool-row')
 
-  const row = document.createElement('div')
-  row.className = 'tool-row'
-
-  const head = document.createElement('button')
+  const head = el('button', 'tool-head')
   head.type = 'button'
-  head.className = 'tool-head'
-  head.setAttribute('aria-expanded', 'false')
+  const isOpen = openTools.has(key)
+  head.setAttribute('aria-expanded', String(isOpen))
   head.append(icon(kind.icon))
 
-  const label = document.createElement('span')
-  label.className = 'tool-label'
-  label.textContent = kind.label
+  const label = el('span', 'tool-label', kind.label)
   head.append(label)
 
   if (detail) {
-    const info = document.createElement('span')
-    info.className = 'tool-detail'
-    info.textContent = detail
+    const info = el('span', 'tool-detail', detail)
     info.title = detail
     head.append(info)
   }
@@ -503,54 +742,198 @@ function addToolRow(name, detail) {
   chevron.classList.add('tool-chevron')
   head.append(chevron)
 
-  const body = document.createElement('div')
-  body.className = 'tool-body'
-  body.hidden = true
-  body.textContent = detail ? `${name}\n${detail}` : String(name || 'No details for this call.')
+  const body = el('div', 'tool-body', detail ? `${name}\n${detail}` : String(name || 'No details for this call.'))
+  body.hidden = !isOpen
 
   head.addEventListener('click', () => {
     const open = body.hidden
     body.hidden = !open
     head.setAttribute('aria-expanded', String(open))
+    if (open) openTools.add(key)
+    else openTools.delete(key)
   })
 
   row.append(head, body)
-  reply.body.append(row)
-  reply.segments.push({ type: 'note' })
-  updateSessionUi()
-  scrollToBottom()
+  return row
 }
 
-/* ---------- Status from the server ---------- */
+/* ---------- Current session rendering ---------- */
 
-async function loadStatus() {
-  try {
-    const response = await fetch('/api/status')
-    if (response.status === 401) {
-      window.location.href = '/login'
+function workingLine() {
+  const working = el('div', 'working-line')
+  const spin = el('span', 'spinner')
+  spin.setAttribute('aria-hidden', 'true')
+  working.append(spin, document.createTextNode('Working'))
+  return working
+}
+
+function renderCurrentSession(forceScroll = false) {
+  const nearBottom =
+    forceScroll ||
+    chatScroll.scrollHeight - chatScroll.scrollTop - chatScroll.clientHeight < 90
+  messages.textContent = ''
+
+  if (!currentSession) {
+    emptySession.hidden = false
+    return
+  }
+
+  let shownWorking = false
+  const list = currentSession.messages || []
+  list.forEach((message, messageIndex) => {
+    if (message.role === 'user') {
+      messages.append(el('div', 'msg user', message.text))
       return
     }
-    const info = await response.json()
-    let saved = ''
-    try {
-      saved = localStorage.getItem(FOLDER_KEY) || ''
-    } catch {}
-    setFolder(saved || info.defaultFolder || '')
-    if (info.signedIn) {
-      setStatus('idle', info.tokenSource ? `Token from ${info.tokenSource}` : '')
-      setAuth(null)
-    } else {
-      setStatus('signed out', info.detail || '')
-      setAuth(info.detail || 'Signed out. This page needs a Freebuff sign-in to run chats.')
+
+    const root = el('div', 'msg agent')
+    const counts = message.counts || zeroTools()
+    const usedText = buildUsed(counts)
+    const used = el('div', 'used-line', usedText)
+    used.hidden = !usedText
+
+    const isLast = messageIndex === list.length - 1
+    const working = workingLine()
+    working.hidden = !(currentSession.running && isLast)
+    if (currentSession.running && isLast) shownWorking = true
+
+    const body = el('div', 'agent-body')
+    const segments = Array.isArray(message.segments) ? message.segments : []
+    segments.forEach((segment, segmentIndex) => {
+      if (segment.type === 'text') {
+        const host = el('div', 'agent-text')
+        renderText(host, segment.text)
+        body.append(host)
+      } else if (segment.type === 'tool') {
+        body.append(
+          buildToolRow(
+            segment.name,
+            segment.detail,
+            `${messageIndex}:${segmentIndex}`,
+          ),
+        )
+      } else if (segment.type === 'note') {
+        const cls = segment.kind === 'error' ? 'line-note error' : 'line-note'
+        body.append(el('div', cls, segment.text))
+      }
+    })
+
+    root.append(used, working, body)
+    messages.append(root)
+  })
+
+  if (currentSession.running && !shownWorking) {
+    const root = el('div', 'msg agent')
+    root.append(workingLine())
+    messages.append(root)
+  }
+
+  emptySession.hidden = list.length > 0
+  if (nearBottom) scrollToBottom()
+}
+
+function scheduleRender() {
+  if (renderTimer) return
+  renderTimer = setTimeout(() => {
+    renderTimer = null
+    if (view === 'session') renderCurrentSession(false)
+  }, 50)
+}
+
+/* ---------- Model updates from stream events ---------- */
+
+function modelSession(id) {
+  let session = sessionCache.get(id)
+  if (!session && currentSession && currentSession.id === id) {
+    session = currentSession
+    sessionCache.set(id, session)
+  }
+  return session
+}
+
+function ensureAgent(session) {
+  let last = session.messages[session.messages.length - 1]
+  if (!last || last.role !== 'agent') {
+    last = {
+      role: 'agent',
+      at: new Date().toISOString(),
+      segments: [],
+      counts: zeroTools(),
     }
-  } catch {
-    setStatus('error', 'The server is not answering.')
+    session.messages.push(last)
+  }
+  if (!last.counts) last.counts = zeroTools()
+  if (!Array.isArray(last.segments)) last.segments = []
+  return last
+}
+
+function appendModelText(session, text) {
+  if (!text) return
+  const agent = ensureAgent(session)
+  const last = agent.segments[agent.segments.length - 1]
+  if (last && last.type === 'text') last.text += text
+  else agent.segments.push({ type: 'text', text })
+  session.updatedAt = new Date().toISOString()
+}
+
+function appendModelTool(session, name, detail) {
+  const agent = ensureAgent(session)
+  const kind = toolKind(name)
+  agent.segments.push({ type: 'tool', name, detail })
+  agent.counts[kind.key] = (agent.counts[kind.key] || 0) + 1
+  session.updatedAt = new Date().toISOString()
+}
+
+function appendModelNote(session, text, kind) {
+  if (!text) return
+  const agent = ensureAgent(session)
+  agent.segments.push({ type: 'note', text, kind: kind || 'notice' })
+  session.updatedAt = new Date().toISOString()
+}
+
+function handleEventFor(id, event, payload) {
+  const session = modelSession(id)
+  if (event === 'status') {
+    setSessionStatus(id, payload.state, payload.detail)
+    if (
+      session &&
+      ACTIVE_STATES.includes(payload.state) &&
+      !session.running
+    ) {
+      session.running = true
+      upsertSummary(session, { rerender: true })
+    }
+    if (currentSession && currentSession.id === id) syncComposer()
+    return
+  }
+
+  if (event === 'session') {
+    if (!session) return
+    if (payload.title) session.title = payload.title
+    if (payload.project) session.project = payload.project
+    if (payload.updatedAt) session.updatedAt = payload.updatedAt
+    upsertSummary(session, { rerender: true })
+    if (currentSession && currentSession.id === id) updateSessionUi()
+    return
+  }
+
+  if (!session) return
+
+  if (event === 'text') appendModelText(session, payload.text)
+  else if (event === 'tool') appendModelTool(session, payload.name, payload.detail)
+  else if (event === 'notice') appendModelNote(session, payload.message, 'notice')
+  else if (event === 'error') {
+    appendModelNote(session, payload.message, 'error')
+    setSessionStatus(id, 'error', payload.message)
+  } else return
+
+  if (currentSession && currentSession.id === id) {
+    scheduleRender()
+    updateStatusPill()
   }
 }
 
-/* ---------- SSE frames ---------- */
-
-function handleFrame(frame) {
+function handleFrameFor(id, frame) {
   let event = 'message'
   let data = ''
   for (const line of frame.split('\n')) {
@@ -558,32 +941,22 @@ function handleFrame(frame) {
     else if (line.startsWith('data: ')) data += line.slice(6)
   }
   if (!data) return
-
   let payload
   try {
     payload = JSON.parse(data)
   } catch {
     return
   }
-
-  if (event === 'status') {
-    if (payload.state === 'idle' && turnHadError) return
-    setStatus(payload.state, payload.detail)
-    if (payload.state === 'signed out') setAuth(payload.detail)
-  } else if (event === 'text') {
-    appendText(payload.text)
-  } else if (event === 'tool') {
-    addToolRow(payload.name, payload.detail)
-  } else if (event === 'notice') {
-    addLineNote(payload.message, 'notice')
-  } else if (event === 'error') {
-    turnHadError = true
-    addLineNote(payload.message, 'error')
-    setStatus('error', payload.message)
-  }
+  handleEventFor(id, event, payload)
 }
 
-/* ---------- Send / stop ---------- */
+/* ---------- Sending and streams ---------- */
+
+function makeTitle(prompt) {
+  const oneLine = prompt.replace(/\s+/g, ' ').trim()
+  if (!oneLine) return 'New session'
+  return oneLine.length > 50 ? `${oneLine.slice(0, 47).trimEnd()}...` : oneLine
+}
 
 function autoGrow() {
   promptBox.style.height = 'auto'
@@ -591,42 +964,72 @@ function autoGrow() {
   promptBox.style.height = `${Math.min(promptBox.scrollHeight, limit)}px`
 }
 
-function hideWorking() {
-  for (const el of document.querySelectorAll('.working-line')) el.hidden = true
-}
-
 async function send() {
-  if (busy) return
   const prompt = promptBox.value.trim()
   if (!prompt) return
   if (!folder) {
-    setStatus('error', 'No project folder set.')
+    applyPill('error', 'No project folder set.')
     openProjectDialog()
     return
   }
+  if (currentSession && currentSession.running) return
 
-  if (view !== 'session') showView('session')
-  addUserMessage(prompt)
-  if (!sessionHasUser) {
-    sessionHasUser = true
-    const oneLine = prompt.replace(/\s+/g, ' ')
-    sessionTitleValue = oneLine.length > 48 ? `${oneLine.slice(0, 47)}...` : oneLine
-    updateSessionUi()
+  if (!currentSession || currentSession.project !== folder) {
+    if (sendingDraft) return
+    sendingDraft = true
+    try {
+      const created = await createSession(folder)
+      if (!created) return
+      currentSession = { ...created, running: false }
+      sessionCache.set(created.id, currentSession)
+      upsertSummary(currentSession, { rerender: false })
+      openTools.clear()
+      storeLastSession(created.id)
+    } catch (error) {
+      const message = String((error && error.message) || error)
+      applyPill('error', message)
+      setNote(message)
+      return
+    } finally {
+      sendingDraft = false
+    }
   }
+
+  const session = currentSession
+  if (!session) return
+  const id = session.id
+
   promptBox.value = ''
   autoGrow()
-  currentReply = null
-  turnHadError = false
-  totalTools = zeroTools()
-  setBusy(true)
-  setStatus('working')
-  ensureReply()
+  if (view !== 'session') showView('session')
+
+  const at = new Date().toISOString()
+  const hadUser = session.messages.some((message) => message.role === 'user')
+  session.messages.push({ role: 'user', text: prompt, at })
+  if (!hadUser && (session.title === 'New session' || !session.title)) {
+    session.title = makeTitle(prompt)
+  }
+  session.updatedAt = at
+  session.running = true
+  stopping = false
+  sessionStatus.delete(id)
+  sessionCache.set(id, session)
+  upsertSummary(session, { rerender: true })
+  renderCurrentSession(true)
+  updateSessionUi()
+
+  void startStream(id, prompt, folder)
+}
+
+async function startStream(id, prompt, cwd) {
+  streamRuns.set(id, true)
+  let streamOpened = false
 
   try {
     const response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt, cwd: folder }),
+      body: JSON.stringify({ prompt, cwd, sessionId: id }),
     })
 
     if (response.status === 401) {
@@ -640,12 +1043,24 @@ async function send() {
         const body = await response.json()
         if (body.error) message = body.error
       } catch {}
-      turnHadError = true
-      addLineNote(message, 'error')
-      setStatus('error', message)
+      streamRuns.delete(id)
+      const session = modelSession(id)
+      if (session) {
+        appendModelNote(session, message, 'error')
+        session.running = false
+        sessionCache.set(id, session)
+        upsertSummary(session, { rerender: true })
+      }
+      setSessionStatus(id, 'error', message)
+      stopping = false
+      if (currentSession && currentSession.id === id) {
+        renderCurrentSession(false)
+        updateSessionUi()
+      }
       return
     }
 
+    streamOpened = true
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
@@ -654,38 +1069,374 @@ async function send() {
       const { value, done } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
-
       let split
       while ((split = buffer.indexOf('\n\n')) !== -1) {
         const frame = buffer.slice(0, split)
         buffer = buffer.slice(split + 2)
-        handleFrame(frame)
+        handleFrameFor(id, frame)
       }
     }
   } catch (error) {
-    turnHadError = true
-    addLineNote(String(error), 'error')
-    setStatus('error', 'The connection stopped.')
-  } finally {
-    setBusy(false)
-    hideWorking()
-    if (currentReply && !currentReply.hasContent) {
-      currentReply.root.remove()
-      currentReply = null
+    streamRuns.delete(id)
+    if (!streamOpened) {
+      const message = `The connection stopped: ${String((error && error.message) || error)}`
+      const session = modelSession(id)
+      if (session) {
+        appendModelNote(session, message, 'error')
+        session.running = false
+        sessionCache.set(id, session)
+        upsertSummary(session, { rerender: true })
+      }
+      setSessionStatus(id, 'error', message)
+      stopping = false
+      if (currentSession && currentSession.id === id) {
+        renderCurrentSession(false)
+        updateSessionUi()
+      }
+      return
     }
-    const state = statusPill.dataset.state
-    if (!turnHadError && (state === 'working' || state === 'waiting for a free slot' || state === 'signing in')) {
-      setStatus('idle')
+    // The stream broke after it started. The server job may still be running.
+  } finally {
+    if (streamRuns.has(id)) {
+      streamRuns.delete(id)
+      await finalizeRun(id)
+    }
+  }
+}
+
+async function finalizeRun(id) {
+  stopping = false
+  const data = await fetchSession(id)
+  if (data) {
+    sessionCache.set(id, data)
+    const index = sessions.findIndex((item) => item.id === id)
+    const summary = summaryFromSession(data)
+    if (index === -1) sessions.push(summary)
+    else sessions[index] = { ...sessions[index], ...summary }
+    sortSessions()
+
+    const info = sessionStatus.get(id)
+    if (info && ACTIVE_STATES.includes(info.state)) {
+      sessionStatus.set(id, { state: 'idle', detail: '' })
+    }
+
+    if (currentSession && currentSession.id === id) {
+      currentSession = data
+      renderCurrentSession(false)
+      updateSessionUi()
+      if (data.running && !streamRuns.has(id)) startPolling(id)
+    } else if (view === 'sessions') {
+      renderSessionList()
+    }
+    return
+  }
+
+  const session = modelSession(id)
+  if (session) {
+    session.running = false
+    upsertSummary(session, { rerender: true })
+  }
+  if (currentSession && currentSession.id === id) {
+    renderCurrentSession(false)
+    updateSessionUi()
+  }
+}
+
+/* ---------- Polling a running session opened after reload ---------- */
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+  pollId = null
+}
+
+function startPolling(id) {
+  stopPolling()
+  pollId = id
+  pollTimer = setInterval(() => {
+    void pollOnce(id)
+  }, 700)
+}
+
+async function pollOnce(id) {
+  if (pollId !== id || streamRuns.has(id)) return
+  const data = await fetchSession(id)
+  if (!data) {
+    stopPolling()
+    return
+  }
+  sessionCache.set(id, data)
+  const index = sessions.findIndex((item) => item.id === id)
+  const summary = summaryFromSession(data)
+  if (index === -1) sessions.push(summary)
+  else sessions[index] = { ...sessions[index], ...summary }
+  sortSessions()
+
+  if (currentSession && currentSession.id === id) {
+    currentSession = data
+    if (!data.running) stopping = false
+    renderCurrentSession(false)
+    updateSessionUi()
+  }
+  if (!data.running) stopPolling()
+}
+
+/* ---------- Open / new session ---------- */
+
+async function openSession(id) {
+  stopPolling()
+  let session = streamRuns.has(id) ? sessionCache.get(id) : null
+  if (!session) {
+    const fetched = await fetchSession(id)
+    if (!fetched) {
+      if (readLastSession() === id) storeLastSession('')
+      removeSummary(id)
+      return
+    }
+    session = fetched
+    sessionCache.set(id, session)
+  }
+
+  currentSession = session
+  stopping = false
+  openTools.clear()
+  applyFolder(session.project, { resetSession: false })
+  storeLastSession(id)
+  showView('session')
+  renderCurrentSession(true)
+  updateSessionUi()
+  if (currentSession.running && !streamRuns.has(id)) startPolling(id)
+}
+
+async function newSession() {
+  if (creatingSession) return
+  if (!folder) {
+    openProjectDialog()
+    return
+  }
+  creatingSession = true
+  newSessionBtn.disabled = true
+  try {
+    const created = await createSession(folder)
+    if (!created) return
+    stopPolling()
+    stopping = false
+    openTools.clear()
+    currentSession = { ...created, running: false }
+    sessionCache.set(created.id, currentSession)
+    upsertSummary(currentSession, { rerender: true })
+    storeLastSession(created.id)
+    promptBox.value = ''
+    autoGrow()
+    showView('home')
+    if (window.innerWidth > 860) promptBox.focus()
+  } catch (error) {
+    const message = String((error && error.message) || error)
+    applyPill('error', message)
+    setNote(message)
+  } finally {
+    creatingSession = false
+    newSessionBtn.disabled = false
+  }
+}
+
+async function stopCurrent() {
+  const session = currentSession
+  if (!session || !session.running) return
+  stopping = true
+  syncComposer()
+  try {
+    const response = await fetch('/api/stop', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.id }),
+    })
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return
+    }
+  } catch {}
+  if (!streamRuns.has(session.id) && pollId !== session.id) {
+    startPolling(session.id)
+  }
+}
+
+/* ---------- Rename and delete ---------- */
+
+async function submitRename(event) {
+  event.preventDefault()
+  const id = pendingRenameId
+  if (!id) return
+  const title = renameInput.value.trim()
+  if (!title) {
+    renameInput.focus()
+    return
+  }
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return
+    }
+    if (!response.ok) {
+      let message = `Request failed (${response.status}).`
+      try {
+        const body = await response.json()
+        if (body.error) message = body.error
+      } catch {}
+      setNote(message)
+      closeRenameDialog()
+      return
+    }
+    const updated = await response.json()
+    const cached = sessionCache.get(id)
+    if (cached && currentSession && currentSession.id === id) {
+      currentSession.title = updated.title
+      currentSession.updatedAt = updated.updatedAt
+      sessionCache.set(id, currentSession)
+      upsertSummary(currentSession, { rerender: true })
+    } else {
+      const index = sessions.findIndex((item) => item.id === id)
+      if (index !== -1) {
+        sessions[index] = {
+          ...sessions[index],
+          title: updated.title,
+          updatedAt: updated.updatedAt,
+        }
+        sortSessions()
+      }
+      if (cached) {
+        cached.title = updated.title
+        cached.updatedAt = updated.updatedAt
+      }
+      if (view === 'sessions') renderSessionList()
+    }
+    closeRenameDialog()
+    updateSessionUi()
+  } catch (error) {
+    setNote(String((error && error.message) || error))
+    closeRenameDialog()
+  }
+}
+
+async function confirmDelete() {
+  const id = pendingDeleteId
+  if (!id) return
+  deleteConfirm.disabled = true
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    })
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return
+    }
+    if (response.status === 409) {
+      let message = 'This session is running. Stop it first.'
+      try {
+        const body = await response.json()
+        if (body.error) message = body.error
+      } catch {}
+      closeDeleteDialog()
+      setNote(message)
+      return
+    }
+    if (!response.ok && response.status !== 404) {
+      let message = `Request failed (${response.status}).`
+      try {
+        const body = await response.json()
+        if (body.error) message = body.error
+      } catch {}
+      closeDeleteDialog()
+      setNote(message)
+      return
+    }
+    closeDeleteDialog()
+    sessionCache.delete(id)
+    sessionStatus.delete(id)
+    removeSummary(id)
+    if (currentSession && currentSession.id === id) {
+      currentSession = null
+      stopping = false
+      stopPolling()
+      if (readLastSession() === id) storeLastSession('')
+      showView('home')
     }
     updateSessionUi()
+  } catch (error) {
+    closeDeleteDialog()
+    setNote(String((error && error.message) || error))
+  } finally {
+    deleteConfirm.disabled = false
+  }
+}
+
+/* ---------- Load status and startup ---------- */
+
+async function loadStatus() {
+  try {
+    const response = await fetch('/api/status')
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return
+    }
+    const info = await response.json()
+    let saved = ''
+    try {
+      saved = localStorage.getItem(FOLDER_KEY) || ''
+    } catch {}
+    const folderToUse = saved || info.defaultFolder || ''
+    if (info.signedIn) {
+      baseStatus = {
+        state: 'idle',
+        detail: info.tokenSource ? `Token from ${info.tokenSource}` : '',
+      }
+      setAuth(null)
+    } else {
+      baseStatus = {
+        state: 'signed out',
+        detail: info.detail || '',
+      }
+      setAuth(
+        info.detail || 'Signed out. This page needs a Freebuff sign-in to run chats.',
+      )
+    }
+    applyFolder(folderToUse, { resetSession: false })
+    updateStatusPill()
+  } catch {
+    baseStatus = { state: 'error', detail: 'The server is not answering.' }
+    applyPill(baseStatus.state, baseStatus.detail)
+  }
+}
+
+async function init() {
+  await loadStatus()
+  await refreshSessions()
+  const last = readLastSession()
+  if (last && sessions.some((item) => item.id === last)) {
+    await openSession(last)
+  } else {
+    if (last) storeLastSession('')
+    showView('home')
   }
 }
 
 /* ---------- Events ---------- */
 
 menuBtn.addEventListener('click', () => {
-  if (view === 'sessions') showView(lastMain)
-  else showView('sessions')
+  if (view === 'sessions') {
+    showView(lastMain)
+  } else {
+    sessionFilterAll = false
+    showView('sessions')
+    void refreshSessions()
+  }
 })
 
 composer.addEventListener('submit', (event) => {
@@ -703,8 +1454,7 @@ promptBox.addEventListener('keydown', (event) => {
 })
 
 stopButton.addEventListener('click', () => {
-  stopButton.disabled = true
-  void fetch('/api/stop', { method: 'POST' })
+  void stopCurrent()
 })
 
 plusBtn.addEventListener('click', () => promptBox.focus())
@@ -730,34 +1480,57 @@ projectForm.addEventListener('submit', (event) => {
     folderInput.focus()
     return
   }
-  setFolder(value)
-  try {
-    localStorage.setItem(FOLDER_KEY, value)
-  } catch {}
+  applyFolder(value, { resetSession: true })
   closeProjectDialog()
 })
 
 document.addEventListener('click', (event) => {
-  if (projectMenu.hidden) return
-  if (!event.target.closest('.project-area')) closeProjectMenu()
+  if (!projectMenu.hidden && !event.target.closest('.project-area')) {
+    closeProjectMenu()
+  }
+  if (!event.target.closest('.session-row')) closeSessionMenus()
 })
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return
-  if (!projectDialog.hidden) closeProjectDialog()
+  if (!deleteDialog.hidden) closeDeleteDialog()
+  else if (!renameDialog.hidden) closeRenameDialog()
+  else if (!projectDialog.hidden) closeProjectDialog()
   else if (!projectMenu.hidden) closeProjectMenu()
+  else closeSessionMenus()
 })
 
 newSessionBtn.addEventListener('click', () => {
-  if (busy) return
-  clearSession()
-  showView('home')
-  if (window.innerWidth > 860) promptBox.focus()
+  void newSession()
 })
 
-sideProject.addEventListener('click', () => showView('home'))
+allProjectsBtn.addEventListener('click', () => {
+  sessionFilterAll = !sessionFilterAll
+  renderSessionList()
+})
 
-sessionSearch.addEventListener('input', filterSessions)
+sideProject.addEventListener('click', () => {
+  sessionFilterAll = false
+  showView('home')
+})
+
+sessionSearch.addEventListener('input', renderSessionList)
+
+renameForm.addEventListener('submit', (event) => {
+  void submitRename(event)
+})
+renameCancel.addEventListener('click', closeRenameDialog)
+renameDialog.addEventListener('click', (event) => {
+  if (event.target === renameDialog) closeRenameDialog()
+})
+
+deleteCancel.addEventListener('click', closeDeleteDialog)
+deleteConfirm.addEventListener('click', () => {
+  void confirmDelete()
+})
+deleteDialog.addEventListener('click', (event) => {
+  if (event.target === deleteDialog) closeDeleteDialog()
+})
 
 for (const btn of document.querySelectorAll('[data-note]')) {
   btn.addEventListener('click', () => setNote(btn.dataset.note))
@@ -766,4 +1539,4 @@ for (const btn of document.querySelectorAll('[data-note]')) {
 window.addEventListener('resize', autoGrow)
 
 showView('home')
-void loadStatus()
+void init()

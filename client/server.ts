@@ -5,10 +5,11 @@
  *
  *   bun buffet/client/server.ts     (from the repo root)
  *
- * The page asks for a project folder, sends a message, and shows the reply as
- * it streams. The server claims a free session like `tools/probe.ts`, runs the
- * free DeepSeek Flash agent, and forwards text and tool events over
- * server-sent events (SSE).
+ * The page picks a project folder, sends a message, and shows the reply as it
+ * streams. Sessions are saved as one JSON file per session in
+ * `client/.data/sessions`. Each session has its own engine conversation, so a
+ * job keeps running when another session is opened, and Stop stops only that
+ * session's job.
  */
 
 // Public build values, not secrets: the same ones a release build carries.
@@ -22,12 +23,27 @@ process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY ??= 'disabled'
 process.env.NEXT_PUBLIC_STRIPE_CUSTOMER_PORTAL ??= 'https://freebuff.com'
 process.env.NEXT_PUBLIC_WEB_PORT ??= '3000'
 
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 
-import type { RunState } from '@codebuff/sdk'
+import {
+  deleteSessionFile,
+  flushSession,
+  isValidSessionId,
+  listSessionRecords,
+  readSession,
+  saveSession,
+  summarize,
+  toSessionView,
+  zeroCounts,
+} from './src/store'
+import type {
+  SessionRecord,
+  StoredMessage,
+  ToolCounts,
+} from './src/store'
 
 const PUBLIC_DIR = path.join(import.meta.dir, 'public')
 const PORT = Number(process.env.BUFFET_CLIENT_PORT ?? '4321')
@@ -39,11 +55,8 @@ const AUTH_COOKIE = 'buffet_session'
 /** Signed-in cookie tokens. Kept in memory, so a restart signs everyone out. */
 const sessions = new Set<string>()
 
-/** The one turn that may run at a time, for Stop. */
-let live: AbortController | null = null
-
-/** Kept in memory so the next message continues the same conversation. */
-let previousRun: RunState | undefined
+/** Running jobs, one per session id. Stop aborts only that session's job. */
+const running = new Map<string, AbortController>()
 
 const PAGE_FILES: Record<string, string> = {
   '/': 'index.html',
@@ -52,11 +65,20 @@ const PAGE_FILES: Record<string, string> = {
   '/style.css': 'style.css',
 }
 
+const FRESH_NOTICE =
+  'This session has no saved engine conversation, so this reply starts a new conversation.'
+const SIGNED_OUT_FALLBACK =
+  'Signed out. This page needs a Freebuff sign-in to run chats.'
+
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: { 'content-type': 'application/json; charset=utf-8' },
   })
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
 }
 
 async function serveFile(name: string): Promise<Response> {
@@ -71,6 +93,82 @@ async function serveFile(name: string): Promise<Response> {
   return new Response(file, { headers: { 'content-type': type } })
 }
 
+/* ---------- Saved session helpers ---------- */
+
+function titleFromPrompt(prompt: string): string {
+  const oneLine = prompt.replace(/\s+/g, ' ').trim()
+  if (!oneLine) return 'New session'
+  // About 50 characters total.
+  return oneLine.length > 50 ? `${oneLine.slice(0, 47).trimEnd()}...` : oneLine
+}
+
+/** Same tool grouping the page uses, for the "Used N commands" line. */
+function toolKey(name: string): keyof ToolCounts {
+  const n = String(name || '').toLowerCase()
+  if (/terminal|command|bash|shell|exec/.test(n)) return 'command'
+  if (/read|view/.test(n)) return 'read'
+  if (/write|edit|replace|patch|create|delete|remove|rename|move/.test(n)) {
+    return 'edit'
+  }
+  if (/glob|list|dir/.test(n)) return 'list'
+  if (/search|grep|find|query/.test(n)) return 'search'
+  if (/web|fetch|browse|http/.test(n)) return 'web'
+  return 'other'
+}
+
+type AgentMessage = Extract<StoredMessage, { role: 'agent' }>
+
+function ensureAgent(session: SessionRecord): AgentMessage {
+  const last = session.messages[session.messages.length - 1]
+  if (last && last.role === 'agent') {
+    if (!last.counts) last.counts = zeroCounts()
+    if (!Array.isArray(last.segments)) last.segments = []
+    return last
+  }
+  const agent: AgentMessage = {
+    role: 'agent',
+    at: new Date().toISOString(),
+    segments: [],
+    counts: zeroCounts(),
+  }
+  session.messages.push(agent)
+  return agent
+}
+
+function touch(session: SessionRecord): void {
+  session.updatedAt = new Date().toISOString()
+}
+
+function addText(session: SessionRecord, text: string): void {
+  if (!text) return
+  const agent = ensureAgent(session)
+  const last = agent.segments[agent.segments.length - 1]
+  if (last && last.type === 'text') last.text += text
+  else agent.segments.push({ type: 'text', text })
+  touch(session)
+}
+
+function addTool(session: SessionRecord, name: string, detail: string): void {
+  const agent = ensureAgent(session)
+  agent.segments.push({ type: 'tool', name, detail })
+  const key = toolKey(name)
+  agent.counts[key] = (agent.counts[key] ?? 0) + 1
+  touch(session)
+}
+
+function addNote(
+  session: SessionRecord,
+  text: string,
+  kind: 'notice' | 'error',
+): void {
+  if (!text) return
+  const agent = ensureAgent(session)
+  agent.segments.push({ type: 'note', text, kind })
+  touch(session)
+}
+
+/* ---------- Status and sessions API ---------- */
+
 async function handleStatus(): Promise<Response> {
   const { readToken } = await import('./src/auth')
   const token = await readToken()
@@ -79,14 +177,67 @@ async function handleStatus(): Promise<Response> {
     tokenSource: token.source,
     detail: token.detail ?? null,
     defaultFolder: process.cwd(),
-    busy: Boolean(live),
+    busy: running.size > 0,
+    running: [...running.keys()],
   })
 }
 
-async function handleChat(request: Request): Promise<Response> {
-  if (live) {
-    return json({ error: 'A turn is already running. Stop it first.' }, 409)
+async function handleListSessions(): Promise<Response> {
+  const records = await listSessionRecords()
+  const list = records
+    .map((record) => summarize(record, running.has(record.id)))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  return json(list)
+}
+
+async function handleCreateSession(request: Request): Promise<Response> {
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return json({ error: 'The request body was not JSON.' }, 400)
   }
+  const fields = (body ?? {}) as { project?: unknown; cwd?: unknown }
+  const project =
+    typeof fields.project === 'string'
+      ? fields.project.trim()
+      : typeof fields.cwd === 'string'
+        ? fields.cwd.trim()
+        : ''
+  if (!project) return json({ error: 'Type a project folder first.' }, 400)
+  const folder = statSync(project, { throwIfNoEntry: false })
+  if (!folder?.isDirectory()) {
+    return json({ error: `That is not a folder: ${project}` }, 400)
+  }
+
+  const now = new Date().toISOString()
+  const session: SessionRecord = {
+    id: randomUUID(),
+    title: 'New session',
+    project,
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  }
+  try {
+    await saveSession(session)
+  } catch (error) {
+    return json({ error: `Could not save the session: ${errorMessage(error)}` }, 500)
+  }
+  return json(toSessionView(session, false), 201)
+}
+
+async function handleGetSession(id: string): Promise<Response> {
+  if (!isValidSessionId(id)) return json({ error: 'Session not found.' }, 404)
+  const session = await readSession(id)
+  if (!session) return json({ error: 'Session not found.' }, 404)
+  return json(toSessionView(session, running.has(id)))
+}
+
+async function handleRenameSession(id: string, request: Request): Promise<Response> {
+  if (!isValidSessionId(id)) return json({ error: 'Session not found.' }, 404)
+  const session = await readSession(id)
+  if (!session) return json({ error: 'Session not found.' }, 404)
 
   let body: unknown
   try {
@@ -94,26 +245,148 @@ async function handleChat(request: Request): Promise<Response> {
   } catch {
     return json({ error: 'The request body was not JSON.' }, 400)
   }
-  const fields = (body ?? {}) as { prompt?: unknown; cwd?: unknown }
+  const fields = (body ?? {}) as { title?: unknown }
+  const rawTitle = typeof fields.title === 'string' ? fields.title.trim() : ''
+  if (!rawTitle) return json({ error: 'Type a session title first.' }, 400)
+  session.title = rawTitle.length > 120 ? rawTitle.slice(0, 120) : rawTitle
+  touch(session)
+  try {
+    await saveSession(session)
+  } catch (error) {
+    return json({ error: `Could not save the session: ${errorMessage(error)}` }, 500)
+  }
+  return json(toSessionView(session, running.has(id)))
+}
+
+async function handleDeleteSession(id: string): Promise<Response> {
+  if (!isValidSessionId(id)) return json({ error: 'Session not found.' }, 404)
+  if (running.has(id)) {
+    return json({ error: 'This session is running. Stop it first.' }, 409)
+  }
+  const session = await readSession(id)
+  if (!session) return json({ error: 'Session not found.' }, 404)
+  try {
+    await deleteSessionFile(id)
+  } catch (error) {
+    return json({ error: `Could not delete the session: ${errorMessage(error)}` }, 500)
+  }
+  return json({ ok: true })
+}
+
+/* ---------- Chat and stop ---------- */
+
+async function handleChat(request: Request): Promise<Response> {
+  let body: unknown
+  try {
+    body = await request.json()
+  } catch {
+    return json({ error: 'The request body was not JSON.' }, 400)
+  }
+  const fields = (body ?? {}) as {
+    prompt?: unknown
+    cwd?: unknown
+    sessionId?: unknown
+  }
   const prompt = typeof fields.prompt === 'string' ? fields.prompt.trim() : ''
   const cwd = typeof fields.cwd === 'string' ? fields.cwd.trim() : ''
+  const requestedId =
+    typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
 
   if (!prompt) return json({ error: 'Type a message first.' }, 400)
-  if (!cwd) return json({ error: 'Type a project folder first.' }, 400)
-  const folder = statSync(cwd, { throwIfNoEntry: false })
-  if (!folder?.isDirectory()) {
-    return json({ error: `That is not a folder: ${cwd}` }, 400)
+
+  let session: SessionRecord
+  let createdFresh = false
+  if (requestedId) {
+    if (!isValidSessionId(requestedId)) {
+      return json({ error: 'Session not found.' }, 404)
+    }
+    const found = await readSession(requestedId)
+    if (!found) return json({ error: 'Session not found.' }, 404)
+    if (running.has(found.id)) {
+      return json(
+        { error: 'A turn is already running in this session. Stop it first.' },
+        409,
+      )
+    }
+    session = found
+    if (!session.project) session.project = cwd
+    if (!session.project) {
+      return json({ error: 'Type a project folder first.' }, 400)
+    }
+    const folder = statSync(session.project, { throwIfNoEntry: false })
+    if (!folder?.isDirectory()) {
+      return json({ error: `That is not a folder: ${session.project}` }, 400)
+    }
+  } else {
+    // Old route: no session id, so create one automatically.
+    if (!cwd) return json({ error: 'Type a project folder first.' }, 400)
+    const folder = statSync(cwd, { throwIfNoEntry: false })
+    if (!folder?.isDirectory()) {
+      return json({ error: `That is not a folder: ${cwd}` }, 400)
+    }
+    const now = new Date().toISOString()
+    session = {
+      id: randomUUID(),
+      title: 'New session',
+      project: cwd,
+      createdAt: now,
+      updatedAt: now,
+      messages: [],
+    }
+    createdFresh = true
+  }
+
+  // Reserve the session before any more awaits. A second chat request for
+  // the same session now gets 409.
+  if (running.has(session.id)) {
+    return json(
+      { error: 'A turn is already running in this session. Stop it first.' },
+      409,
+    )
+  }
+  const abort = new AbortController()
+  running.set(session.id, abort)
+
+  const priorMessages = session.messages.length
+  const hadUserMessage = session.messages.some((message) => message.role === 'user')
+  const hasRunState = Boolean(session.runState)
+  // If this session already has messages but no engine state, say plainly
+  // that the new reply starts a new engine conversation.
+  const needsFreshNotice = priorMessages > 0 && !hasRunState
+
+  if (!hadUserMessage && (session.title === 'New session' || !session.title)) {
+    session.title = titleFromPrompt(prompt)
+  }
+  session.messages.push({
+    role: 'user',
+    text: prompt,
+    at: new Date().toISOString(),
+  })
+  touch(session)
+
+  try {
+    await saveSession(session)
+  } catch (error) {
+    if (running.get(session.id) === abort) running.delete(session.id)
+    return json(
+      { error: `Could not save the session: ${errorMessage(error)}` },
+      500,
+    )
   }
 
   const encoder = new TextEncoder()
+  let closed = false
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      let closed = false
       const send = (event: string, data: unknown): void => {
         if (closed) return
-        controller.enqueue(
-          encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
-        )
+        try {
+          controller.enqueue(
+            encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
+          )
+        } catch {
+          closed = true
+        }
       }
       const close = (): void => {
         if (closed) return
@@ -122,72 +395,161 @@ async function handleChat(request: Request): Promise<Response> {
           controller.close()
         } catch {}
       }
+      const queueSave = (): void => {
+        void saveSession(session).catch((error) => {
+          console.error('Could not save session:', error)
+        })
+      }
+
+      let token = ''
+      let instanceId: string | null = null
+      let releaseClaim: ((options: { token: string; instanceId: string }) => Promise<void>) | null = null
 
       try {
+        send('session', {
+          id: session.id,
+          title: session.title,
+          project: session.project,
+          createdAt: session.createdAt,
+          updatedAt: session.updatedAt,
+          createdFresh,
+        })
+
+        if (needsFreshNotice) {
+          addNote(session, FRESH_NOTICE, 'notice')
+          queueSave()
+          send('notice', { message: FRESH_NOTICE })
+        }
+
         send('status', { state: 'signing in' })
         const { readToken } = await import('./src/auth')
         const auth = await readToken()
         if (!auth.token) {
-          send('status', { state: 'signed out', detail: auth.detail })
+          const detail = auth.detail || SIGNED_OUT_FALLBACK
+          addNote(session, detail, 'notice')
+          await saveSession(session)
+          send('notice', { message: detail })
+          send('status', { state: 'signed out', detail: auth.detail ?? null })
           close()
           return
         }
-        const token = auth.token
+        token = auth.token
 
         send('status', { state: 'waiting for a free slot' })
         const { claimFreeSession, releaseFreeSession } = await import(
           './src/session'
         )
-        let instanceId: string
+        releaseClaim = releaseFreeSession
         try {
-          instanceId = await claimFreeSession({ token })
+          instanceId = await claimFreeSession({ token, signal: abort.signal })
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          send('status', { state: 'idle' })
+          if (abort.signal.aborted) {
+            addNote(session, 'Stopped.', 'notice')
+            await saveSession(session)
+            send('notice', { message: 'Stopped.' })
+            send('status', { state: 'idle' })
+            close()
+            return
+          }
+          const message = errorMessage(error)
+          addNote(session, message, 'error')
+          await saveSession(session)
           send('error', { message })
+          send('status', { state: 'idle' })
           close()
           return
         }
 
-        const abort = new AbortController()
-        live = abort
-        send('status', { state: 'working' })
+        if (abort.signal.aborted) {
+          addNote(session, 'Stopped.', 'notice')
+          await saveSession(session)
+          send('notice', { message: 'Stopped.' })
+          send('status', { state: 'idle' })
+          close()
+          return
+        }
 
+        send('status', { state: 'working' })
         const { runTurn } = await import('./src/run')
         try {
           const state = await runTurn({
             token,
-            cwd,
+            cwd: session.project,
             prompt,
             instanceId,
             signal: abort.signal,
-            previousRun,
-            onText: (text) => send('text', { text }),
-            onTool: (name, detail) => send('tool', { name, detail }),
-            onNotice: (message) => send('notice', { message }),
+            previousRun: session.runState,
+            onText: (text) => {
+              addText(session, text)
+              queueSave()
+              send('text', { text })
+            },
+            onTool: (name, detail) => {
+              addTool(session, name, detail)
+              queueSave()
+              send('tool', { name, detail })
+            },
+            onNotice: (message) => {
+              addNote(session, message, 'notice')
+              queueSave()
+              send('notice', { message })
+            },
           })
-          if (state.output.type !== 'error') previousRun = state
-          else send('error', { message: state.output.message })
+
+          if (abort.signal.aborted) {
+            const { toUserInterruptedRunState } = await import('@codebuff/sdk')
+            const interrupted = toUserInterruptedRunState(state)
+            if (interrupted) session.runState = interrupted
+            addNote(session, 'Stopped.', 'notice')
+            await saveSession(session)
+            send('notice', { message: 'Stopped.' })
+          } else if (state.output.type !== 'error') {
+            session.runState = state
+            touch(session)
+            await saveSession(session)
+          } else {
+            addNote(session, state.output.message, 'error')
+            await saveSession(session)
+            send('error', { message: state.output.message })
+          }
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error)
-          if (abort.signal.aborted) send('notice', { message: 'Stopped.' })
-          else send('error', { message })
-        } finally {
-          live = null
-          await releaseFreeSession({ token, instanceId })
+          const message = errorMessage(error)
+          if (abort.signal.aborted) {
+            addNote(session, 'Stopped.', 'notice')
+            await saveSession(session)
+            send('notice', { message: 'Stopped.' })
+          } else {
+            addNote(session, message, 'error')
+            await saveSession(session)
+            send('error', { message })
+          }
         }
 
         send('status', { state: 'idle' })
         close()
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessage(error)
+        try {
+          addNote(session, message, 'error')
+          await flushSession(session.id)
+          await saveSession(session)
+        } catch {}
         send('error', { message })
         close()
+      } finally {
+        if (token && instanceId && releaseClaim) {
+          const claimed = instanceId
+          instanceId = null
+          await releaseClaim({ token, instanceId: claimed }).catch(() => {})
+        }
+        await flushSession(session.id).catch(() => {})
+        if (running.get(session.id) === abort) running.delete(session.id)
       }
     },
     cancel() {
-      // The browser closed the stream: stop the run and free the session.
-      live?.abort()
+      // The browser closed the stream. The job keeps running and keeps saving
+      // to the session file, so it can be watched again or stopped later.
+      closed = true
     },
   })
 
@@ -199,6 +561,28 @@ async function handleChat(request: Request): Promise<Response> {
       'x-accel-buffering': 'no',
     },
   })
+}
+
+async function handleStop(request: Request): Promise<Response> {
+  let sessionId = ''
+  const raw = await request.text()
+  if (raw.trim()) {
+    try {
+      const body = JSON.parse(raw) as { sessionId?: unknown; id?: unknown }
+      if (typeof body.sessionId === 'string') sessionId = body.sessionId.trim()
+      else if (typeof body.id === 'string') sessionId = body.id.trim()
+    } catch {
+      return json({ error: 'The request body was not JSON.' }, 400)
+    }
+  }
+
+  if (sessionId) {
+    running.get(sessionId)?.abort()
+    return json({ ok: true })
+  }
+  // Old route with no session id: stop every running job.
+  for (const controller of running.values()) controller.abort()
+  return json({ ok: true })
 }
 
 /* ---------- Optional password lock ---------- */
@@ -323,6 +707,8 @@ function lanUrls(port: number): string[] {
   return urls
 }
 
+const SESSION_ROUTE = /^\/api\/sessions\/([^/]+)$/
+
 const server = Bun.serve({
   port: PORT,
   hostname: HOST,
@@ -351,14 +737,23 @@ const server = Bun.serve({
       const file = PAGE_FILES[url.pathname]
       if (file) return serveFile(file)
       if (url.pathname === '/api/status') return handleStatus()
+      if (url.pathname === '/api/sessions') return handleListSessions()
+      const match = url.pathname.match(SESSION_ROUTE)
+      if (match) return handleGetSession(decodeURIComponent(match[1]))
     }
 
     if (request.method === 'POST') {
       if (url.pathname === '/api/chat') return handleChat(request)
-      if (url.pathname === '/api/stop') {
-        live?.abort()
-        return json({ ok: true })
-      }
+      if (url.pathname === '/api/stop') return handleStop(request)
+      if (url.pathname === '/api/sessions') return handleCreateSession(request)
+    }
+
+    const match = url.pathname.match(SESSION_ROUTE)
+    if (match) {
+      const id = decodeURIComponent(match[1])
+      if (request.method === 'PATCH') return handleRenameSession(id, request)
+      if (request.method === 'DELETE') return handleDeleteSession(id)
+      return new Response('Method not allowed', { status: 405 })
     }
 
     return new Response('Not found', { status: 404 })

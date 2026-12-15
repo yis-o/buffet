@@ -1007,6 +1007,28 @@ pre code {
   font-weight: 500;
 }
 
+.filter-all {
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.filter-all:hover {
+  background: #232323;
+  color: var(--text);
+}
+
+.filter-all.active {
+  background: #262626;
+  color: var(--text);
+}
+
 .new-session {
   display: inline-flex;
   align-items: center;
@@ -1036,11 +1058,63 @@ pre code {
   gap: 2px;
 }
 
+.project-group {
+  min-width: 0;
+  margin-bottom: 14px;
+}
+
+.project-group:last-child {
+  margin-bottom: 0;
+}
+
+.project-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px 6px;
+}
+
+.group-name {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #cfcfcf;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.group-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--faint);
+  font-size: 11.5px;
+}
+
+.session-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border-radius: 8px;
+}
+
+.session-row:hover {
+  background: #232323;
+}
+
 .session-item {
   display: flex;
   align-items: center;
   gap: 9px;
-  width: 100%;
+  flex: 1 1 auto;
+  width: auto;
   min-width: 0;
   padding: 8px;
   border: 0;
@@ -1053,7 +1127,66 @@ pre code {
 }
 
 .session-item:hover {
-  background: #232323;
+  background: transparent;
+}
+
+.session-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+}
+
+.session-more:hover,
+.session-more[aria-expanded="true"] {
+  background: #2c2c2c;
+  color: var(--text);
+}
+
+.session-more .ico {
+  width: 15px;
+  height: 15px;
+}
+
+.session-menu {
+  position: absolute;
+  top: calc(100% - 2px);
+  right: 4px;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 150px;
+  padding: 4px;
+  background: #202020;
+  border: 1px solid #353535;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+}
+
+.session-menu .menu-row {
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
+.menu-row.danger {
+  color: #e8a0a0;
+}
+
+.menu-row.danger .ico {
+  color: #b56a6a;
+}
+
+.menu-row.danger:hover {
+  background: rgba(232, 117, 117, 0.1);
 }
 
 .session-dot {
@@ -1065,12 +1198,34 @@ pre code {
 }
 
 .session-item-title {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 600;
+}
+
+.session-day {
+  flex: none;
+  color: var(--faint);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.session-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  color: var(--accent);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.session-working .spinner {
+  width: 10px;
+  height: 10px;
 }
 
 .session-item-sub {
@@ -1184,6 +1339,40 @@ pre code {
 
 .btn-solid:hover {
   background: #ffffff;
+}
+
+.btn-danger {
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 8px;
+  background: #a84a4a;
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.btn-danger:hover {
+  background: #c05a5a;
+}
+
+.btn-danger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.dialog-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#renameInput {
+  font-family: var(--sans);
+  font-size: 14px;
 }
 
 /* ---------- Phone ---------- */

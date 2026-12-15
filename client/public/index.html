@@ -291,7 +291,9 @@
 
               <div class="list-col">
                 <div class="list-head">
-                  <span class="day-label">Today</span>
+                  <button class="filter-all" id="allProjectsBtn" type="button" aria-pressed="false">
+                    All projects
+                  </button>
                   <button class="new-session" id="newSessionBtn" type="button">
                     <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
                       <path d="M9.2 2.5H4a1.5 1.5 0 0 0-1.5 1.5v8A1.5 1.5 0 0 0 4 13.5h8a1.5 1.5 0 0 0 1.5-1.5V9" />
@@ -303,8 +305,8 @@
                 <div class="session-list" id="sessionList"></div>
                 <p class="empty-search" id="emptySearch" hidden>No sessions match.</p>
                 <p class="side-note" id="sessionsNote">
-                  History is not saved yet. One live chat per server run. New session clears this
-                  view only.
+                  Sessions are saved on this PC. A running job keeps going when you open another
+                  session. Stop stops only that session.
                 </p>
               </div>
             </div>
@@ -330,6 +332,29 @@
           <button class="btn-solid" type="submit">Save</button>
         </div>
       </form>
+    </div>
+
+    <div class="overlay" id="renameDialog" hidden>
+      <form class="dialog" id="renameForm">
+        <h2>Rename session</h2>
+        <label for="renameInput">Session title</label>
+        <input id="renameInput" type="text" maxlength="120" autocomplete="off" />
+        <div class="dialog-actions">
+          <button class="btn-ghost" id="renameCancel" type="button">Cancel</button>
+          <button class="btn-solid" type="submit">Save</button>
+        </div>
+      </form>
+    </div>
+
+    <div class="overlay" id="deleteDialog" hidden>
+      <div class="dialog" role="alertdialog" aria-labelledby="deleteTitle">
+        <h2 id="deleteTitle">Delete session?</h2>
+        <p class="dialog-text" id="deleteText">This removes the saved chat. It cannot be undone.</p>
+        <div class="dialog-actions">
+          <button class="btn-ghost" id="deleteCancel" type="button">Cancel</button>
+          <button class="btn-danger" id="deleteConfirm" type="button">Delete</button>
+        </div>
+      </div>
     </div>
 
     <script src="/app.js"></script>

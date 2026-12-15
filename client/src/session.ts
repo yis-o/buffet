@@ -30,6 +30,8 @@ export interface FreeSessionOptions {
   token: string
   /** Hosted backend root. Defaults to the build's app URL. */
   baseUrl?: string
+  /** Lets Stop cancel a claim that is still waiting for an answer. */
+  signal?: AbortSignal
 }
 
 /** The backend root the session API and the SDK both talk to. */
@@ -56,6 +58,7 @@ export async function claimFreeSession(
         FREEBUFF_CLI_CLAIM_PREFIX.length,
       ),
     },
+    signal: options.signal,
   })
   const text = await response.text()
   if (!response.ok) {
