@@ -1,0 +1,27 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitReturns": true,
+    "esModuleInterop": true,
+    "isolatedModules": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "types": ["bun"],
+    "baseUrl": "..",
+    "paths": {
+      "@codebuff/common/*": ["./common/src/*"],
+      "@codebuff/sdk": ["./sdk/src/index.ts"],
+      "@codebuff/sdk/*": ["./sdk/*"],
+      "@codebuff/agent-runtime/*": ["./packages/agent-runtime/src/*"],
+      "@codebuff/llm-providers/*": ["./packages/llm-providers/src/*"],
+      "@codebuff/code-map/*": ["./packages/code-map/*"]
+    }
+  },
+  "include": ["server.ts", "src/**/*.ts"]
+}
