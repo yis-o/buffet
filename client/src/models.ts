@@ -3,6 +3,8 @@ import {
   FREEBUFF_MODELS,
   FREEBUFF_PAUSED_FREE_MODEL_IDS,
   FREEBUFF_PRO_ONLY_EVERY_SURFACE_MODEL_IDS,
+  LIMITED_FREEBUFF_MODEL_IDS,
+  LIMITED_FREEBUFF_MODELS,
   SUPPORTED_FREEBUFF_MODELS,
   getFreebuffModelDefaultEffort,
   getFreebuffModelEfforts,
@@ -20,6 +22,15 @@ import {
 
 import type { FreebuffModelCatalog } from '@codebuff/common/types/freebuff-model-catalog'
 
+/**
+ * What the badge may honestly say for this model on a limited free account:
+ * `free` when the limited tier (or the catalog free flag) covers it, `paid`
+ * when it plainly needs a paid plan or the paid pool, absent when neither
+ * can be told. The catalog `free` flag alone is not the truth here: on a
+ * limited tier the server list below governs.
+ */
+export type ModelPlan = 'free' | 'paid'
+
 export interface ModelInfo {
   /** Stable id the page stores and sends back. Catalog key or compiled id. */
   id: string
@@ -27,8 +38,17 @@ export interface ModelInfo {
   name: string
   /** Short name shown on the composer chip. */
   shortName: string
-  /** True when the model is not metered by a paid pool or paid plan. */
+  /**
+   * True when the model needs no paid plan or paid pool for this account:
+   * it is on the limited-free list, or the catalog marks it free.
+   */
   free: boolean
+  /**
+   * Badge state for the menu: `free` or `paid`. Absent: cannot be told, so
+   * the menu shows no tag. Never `paid` just because the catalog free flag
+   * is false.
+   */
+  plan?: ModelPlan
   /**
    * Compiled model ids that name this same model. A pick saved before the
    * account catalog (or while the page used the fixed list) can be one of
@@ -65,6 +85,72 @@ export function shortModelName(name: string): string {
     .trim()
 }
 
+/**
+ * The limited tier's own list, from the shared constants: the one owner of
+ * which models a limited account may pick. The server refuses any other
+ * model with `session_model_mismatch` naming these models, so the badge
+ * follows this list, not the catalog `free` flag (which disagrees: Solar
+ * Mini 4.5 and Solar Pro 4 carry no free flag yet are on the list).
+ */
+const LIMITED_MODEL_IDS = new Set<string>(LIMITED_FREEBUFF_MODEL_IDS)
+const LIMITED_MODEL_NAMES = new Set<string>(
+  LIMITED_FREEBUFF_MODELS.map((model) => normalizeModelName(model.displayName)),
+)
+
+function normalizeModelName(name: string): string {
+  return String(name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+\d{1,2}\/\d{1,2}$/, '')
+    .replace(/\s+/g, ' ')
+}
+
+export interface PlanInput {
+  /** Catalog key or compiled model id. */
+  id?: string
+  /** Compiled ids that name this same model (account rows). */
+  legacyIds?: readonly string[]
+  /** Display name. */
+  name?: string
+  /** Catalog premium flag: the model uses the paid pool. */
+  premium?: boolean
+  /** Catalog access: `locked` rows need a paid plan. */
+  access?: string
+  /** The catalog free flag (open and not premium) before this rule. */
+  free?: boolean
+}
+
+/**
+ * Badge state for one model. Match order:
+ *
+ * 1. The limited-free list, by compiled id, by a legacy id that names the
+ *    same model, or by display name (trimmed, lower-case, build date such
+ *    as "10/17" dropped, spaces collapsed). Account catalog rows carry
+ *    different keys and sometimes different names, so both id and name are
+ *    tried; a match here wins over `premium`, because the limited list
+ *    governs what a limited account may run.
+ * 2. The catalog free flag, kept free.
+ * 3. Plain paid signals only: a `locked` row, or a premium row. A false
+ *    free flag by itself never earns a Paid tag.
+ *
+ * Returns undefined when nothing can be told.
+ */
+export function planForModel(input: PlanInput): ModelPlan | undefined {
+  if (input.id && LIMITED_MODEL_IDS.has(input.id)) return 'free'
+  if (
+    input.legacyIds?.some((legacyId) => LIMITED_MODEL_IDS.has(legacyId))
+  ) {
+    return 'free'
+  }
+  if (input.name && LIMITED_MODEL_NAMES.has(normalizeModelName(input.name))) {
+    return 'free'
+  }
+  if (input.free) return 'free'
+  if (input.access === 'locked') return 'paid'
+  if (input.premium === true) return 'paid'
+  return undefined
+}
+
 const FIXED_EXCLUDED = new Set<string>([
   ...FREEBUFF_RETIRED_MODEL_IDS,
   ...FREEBUFF_UNLISTED_MODEL_IDS,
@@ -84,11 +170,18 @@ export const FIXED_MODELS: readonly ModelInfo[] = FREEBUFF_MODELS.filter(
   const ladder = getFreebuffModelEfforts(model.id)
   const fixed = getFreebuffModelReasoningEffort(model.id)
   const ownDefault = getFreebuffModelDefaultEffort(model.id)
+  const plan = planForModel({
+    id: model.id,
+    name: model.displayName,
+    premium: model.premium,
+    free: !model.premium,
+  })
   return {
     id: model.id,
     name: model.displayName,
     shortName: shortModelName(model.displayName),
-    free: !model.premium,
+    free: plan === 'free',
+    ...(plan ? { plan } : {}),
     ...(ladder && ladder.length > 0
       ? { efforts: [...ladder], ...(ownDefault ? { defaultEffort: ownDefault } : {}) }
       : fixed
@@ -163,12 +256,23 @@ function accountModels(catalog: FreebuffModelCatalog): {
       .map((item) => validEffortWord(item))
       .filter((item): item is string => Boolean(item))
     const ownDefault = validEffortWord(row.defaultEffort)
+    const catalogFree = row.access === 'open' && !row.premium
+    const plan = planForModel({
+      id: row.key,
+      legacyIds,
+      name: row.displayName,
+      premium: row.premium,
+      access: row.access,
+      free: catalogFree,
+    })
     return {
       id: row.key,
       name: row.displayName,
       shortName: shortModelName(row.displayName),
-      // A locked row needs a paid plan. A premium row uses the paid pool.
-      free: row.access === 'open' && !row.premium,
+      // The limited-free list governs on a limited tier; the catalog flag
+      // alone would hide Solar Mini 4.5 and Solar Pro 4 from the Free badge.
+      free: plan === 'free',
+      ...(plan ? { plan } : {}),
       ...(legacyIds.length > 0 ? { legacyIds } : {}),
       ...(ladder.length > 0
         ? { efforts: ladder, ...(ownDefault ? { defaultEffort: ownDefault } : {}) }

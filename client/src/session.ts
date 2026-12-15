@@ -1,4 +1,7 @@
-import { FREEBUFF_DEEPSEEK_V4_FLASH_MODEL_ID } from '@codebuff/common/constants/freebuff-models'
+import {
+  FREEBUFF_DEEPSEEK_V4_FLASH_MODEL_ID,
+  LIMITED_FREEBUFF_MODEL_MISMATCH_MESSAGE,
+} from '@codebuff/common/constants/freebuff-models'
 
 /**
  * Claim and release a free session. This is the one step the SDK does not do
@@ -99,6 +102,12 @@ export async function claimFreeSession(
           /fbm1\.[A-Za-z0-9._-]+/g,
           '[handle]',
         )
+        const readable = limitedFreeMismatchText(safeMessage)
+        if (readable !== safeMessage) {
+          // The known limited-free refusal, wrapped in a 409 error. Show the
+          // readable text to the person; the log keeps the original words.
+          throw new Error(readable)
+        }
         console.warn(
           `[buffet] admission failed model_key=${runModel} model_name="${options.modelName?.trim() || runModel}" effort=${options.effort?.trim() || 'none'} status=${error.errorCode || 'error'} error_code=${error.errorCode || 'none'} message="${safeMessage}"`,
         )
@@ -128,6 +137,27 @@ export async function claimFreeSession(
 }
 
 /**
+ * Readable text for the limited-free refusal. Only the known server sentence
+ * (the shared `LIMITED_FREEBUFF_MODEL_MISMATCH_MESSAGE`) is rewritten, with
+ * commas instead of the repeated "or"; any other message passes through
+ * unchanged. The names come from that known sentence itself, so the list
+ * cannot drift from what the server named. The sentence may arrive alone or
+ * wrapped in a `freebuff session POST failed: 409 {...}` one-line error.
+ */
+export function limitedFreeMismatchText(message: string): string {
+  const clean = String(message ?? '').trim()
+  if (!clean.includes(LIMITED_FREEBUFF_MODEL_MISMATCH_MESSAGE)) return clean
+  const prefix = 'Limited free access is only available with '
+  const names = LIMITED_FREEBUFF_MODEL_MISMATCH_MESSAGE.slice(prefix.length)
+    .replace(/\.$/, '')
+    .split(' or ')
+    .map((name) => name.trim())
+    .filter(Boolean)
+  if (!names.length) return clean
+  return `This model needs a paid plan. Free models on a limited plan: ${names.join(', ')}.`
+}
+
+/**
  * Text for a failed admission. The answer can hold a server message, a note
  * about when the model is open again, or a code. We name the model and say
  * what to do next, and we never show only the bare status word.
@@ -143,7 +173,7 @@ export function admissionErrorText(
     typeof result.availableHours === 'string'
       ? result.availableHours.trim()
       : ''
-  const detail = message || hours
+  const detail = limitedFreeMismatchText(message) || hours
   const name =
     options.modelName?.trim() ||
     options.modelId?.trim() ||

@@ -116,6 +116,9 @@ let currentSession = null
 const streamRuns = new Map()
 const sessionStatus = new Map()
 const openTools = new Set()
+// Turns the person opened by hand, keyed by message index. Kept in memory
+// only, so an expanded turn stays expanded while the page is open.
+const openTurns = new Set()
 let pollTimer = null
 let pollId = null
 let stopping = false
@@ -390,12 +393,23 @@ function ensureCurrentModel() {
   }
 }
 
+function planTag(model) {
+  // Three states: Free, Paid, or nothing when it cannot be told. The server
+  // sends `plan`; older replies fall back to the free flag alone.
+  if (model.plan === 'free') return 'Free'
+  if (model.plan === 'paid') return 'Paid'
+  if (model.plan) return ''
+  return model.free ? 'Free' : ''
+}
+
 function renderModelChip() {
   const model = currentModel()
   const fullName = model.name || model.shortName || 'Model'
   const shortName = model.shortName || fullName
   modelNameEl.textContent = shortName
-  modelFreeEl.hidden = !model.free
+  const tag = planTag(model)
+  modelFreeEl.textContent = tag
+  modelFreeEl.hidden = !tag
   modelBtn.title = `Model: ${fullName}`
   modelBtn.setAttribute('aria-label', `Model: ${fullName}. Choose a model`)
 }
@@ -419,7 +433,8 @@ function renderModelMenu() {
       button.setAttribute('role', 'menuitemradio')
       button.setAttribute('aria-checked', String(model.id === currentModelId))
       button.append(el('span', 'model-option-name', model.name || model.shortName))
-      if (model.free) button.append(el('span', 'free-tag', 'Free'))
+      const tag = planTag(model)
+      if (tag) button.append(el('span', 'free-tag', tag))
       const tick = el('span', 'model-tick')
       if (model.id === currentModelId) tick.append(icon('check'))
       button.append(tick)
@@ -467,6 +482,7 @@ async function loadModels() {
       name: String(model.name || model.shortName || model.id || ''),
       shortName: String(model.shortName || model.name || model.id || ''),
       free: Boolean(model.free),
+      plan: model.plan === 'free' || model.plan === 'paid' ? model.plan : undefined,
       legacyIds: Array.isArray(model.legacyIds)
         ? model.legacyIds.map((item) => String(item || '')).filter(Boolean)
         : [],
@@ -1052,8 +1068,22 @@ function toolKind(name) {
   return { label: String(name || 'Tool'), icon: 'tool', key: 'other' }
 }
 
-function buildUsed(counts) {
+function turnSummary(message, runningNow) {
+  const segs = Array.isArray(message.segments) ? message.segments : []
+  const counts = zeroTools()
+  let thought = false
+  for (const seg of segs) {
+    if (seg.type === 'thinking') thought = true
+    else if (seg.type === 'tool') counts[toolKind(seg.name).key] += 1
+  }
+  if (runningNow) {
+    const last = segs[segs.length - 1]
+    if (last && last.type === 'thinking') return 'Thinking…'
+    if (last && last.type === 'tool') return 'Using a tool…'
+    return 'Working…'
+  }
   const parts = []
+  if (thought) parts.push('Thought')
   if (counts.command) parts.push(`${counts.command} command${counts.command === 1 ? '' : 's'}`)
   if (counts.read) parts.push(`read ${counts.read} file${counts.read === 1 ? '' : 's'}`)
   if (counts.edit) parts.push(`edited ${counts.edit} file${counts.edit === 1 ? '' : 's'}`)
@@ -1061,45 +1091,71 @@ function buildUsed(counts) {
   if (counts.search) parts.push(`${counts.search} search${counts.search === 1 ? '' : 'es'}`)
   if (counts.web) parts.push(`${counts.web} web fetch${counts.web === 1 ? '' : 'es'}`)
   if (counts.other) parts.push(`${counts.other} other tool${counts.other === 1 ? '' : 's'}`)
-  return parts.length ? `Used ${parts.join(', ')}` : ''
+  return parts.join(', ') || 'Worked'
 }
 
-function buildToolRow(name, detail, key) {
-  const kind = toolKind(name)
-  const row = el('div', 'tool-row')
-
-  const head = el('button', 'tool-head')
-  head.type = 'button'
-  const isOpen = openTools.has(key)
-  head.setAttribute('aria-expanded', String(isOpen))
+function buildToolItem(segment) {
+  const kind = toolKind(segment.name)
+  const item = el('div', 'turn-tool')
+  const head = el('div', 'turn-tool-head')
   head.append(icon(kind.icon))
-
   const label = el('span', 'tool-label', kind.label)
   head.append(label)
-
-  if (detail) {
-    const info = el('span', 'tool-detail', detail)
-    info.title = detail
+  if (segment.detail) {
+    const info = el('span', 'tool-detail', segment.detail)
+    info.title = segment.detail
     head.append(info)
   }
+  item.append(head)
+  const bodyText = segment.detail
+    ? `${segment.name}\n${segment.detail}`
+    : String(segment.name || 'No details for this call.')
+  const body = el('div', 'tool-body', bodyText)
+  item.append(body)
+  if (segment.result) {
+    item.append(el('div', 'tool-result', segment.result))
+  }
+  return item
+}
 
+function buildWorkBox(message, messageIndex, runningNow) {
+  const segs = Array.isArray(message.segments) ? message.segments : []
+  const hasWork = segs.some((s) => s.type === 'tool' || s.type === 'thinking')
+  if (!hasWork) return null
+  const box = el('div', 'work-box')
+  const key = String(messageIndex)
+  const isOpen = openTurns.has(key)
+  const head = el('button', 'work-head')
+  head.type = 'button'
+  head.setAttribute('aria-expanded', String(isOpen))
+  const spin = el('span', 'spinner')
+  spin.setAttribute('aria-hidden', 'true')
+  spin.hidden = !runningNow
+  const label = el('span', 'work-label', turnSummary(message, runningNow))
+  label.title = label.textContent
   const chevron = icon('chevron')
-  chevron.classList.add('tool-chevron')
-  head.append(chevron)
-
-  const body = el('div', 'tool-body', detail ? `${name}\n${detail}` : String(name || 'No details for this call.'))
+  chevron.classList.add('work-chevron')
+  head.append(spin, label, chevron)
+  const body = el('div', 'work-body')
   body.hidden = !isOpen
-
+  for (const seg of segs) {
+    if (seg.type === 'thinking') {
+      const host = el('div', 'thinking-block')
+      renderText(host, seg.text)
+      body.append(host)
+    } else if (seg.type === 'tool') {
+      body.append(buildToolItem(seg))
+    }
+  }
   head.addEventListener('click', () => {
     const open = body.hidden
     body.hidden = !open
     head.setAttribute('aria-expanded', String(open))
-    if (open) openTools.add(key)
-    else openTools.delete(key)
+    if (open) openTurns.add(key)
+    else openTurns.delete(key)
   })
-
-  row.append(head, body)
-  return row
+  box.append(head, body)
+  return box
 }
 
 /* ---------- Current session rendering ---------- */
@@ -1132,38 +1188,33 @@ function renderCurrentSession(forceScroll = false) {
     }
 
     const root = el('div', 'msg agent')
-    const counts = message.counts || zeroTools()
-    const usedText = buildUsed(counts)
-    const used = el('div', 'used-line', usedText)
-    used.hidden = !usedText
-
     const isLast = messageIndex === list.length - 1
-    const working = workingLine()
-    working.hidden = !(currentSession.running && isLast)
-    if (currentSession.running && isLast) shownWorking = true
+    const runningNow = Boolean(currentSession.running && isLast)
+    if (runningNow) shownWorking = true
 
     const body = el('div', 'agent-body')
     const segments = Array.isArray(message.segments) ? message.segments : []
-    segments.forEach((segment, segmentIndex) => {
+    const workBox = buildWorkBox(message, messageIndex, runningNow)
+    let insertedWork = false
+    segments.forEach((segment) => {
       if (segment.type === 'text') {
+        if (workBox && !insertedWork) {
+          body.append(workBox)
+          insertedWork = true
+        }
         const host = el('div', 'agent-text')
         renderText(host, segment.text)
         body.append(host)
-      } else if (segment.type === 'tool') {
-        body.append(
-          buildToolRow(
-            segment.name,
-            segment.detail,
-            `${messageIndex}:${segmentIndex}`,
-          ),
-        )
+      } else if (segment.type === 'tool' || segment.type === 'thinking') {
+        // Shown inside the work box, in order.
       } else if (segment.type === 'note') {
         const cls = segment.kind === 'error' ? 'line-note error' : 'line-note'
         body.append(el('div', cls, segment.text))
       }
     })
+    if (workBox && !insertedWork) body.append(workBox)
 
-    root.append(used, working, body)
+    root.append(body)
     messages.append(root)
   })
 
@@ -1221,6 +1272,27 @@ function appendModelText(session, text) {
   session.updatedAt = new Date().toISOString()
 }
 
+function appendModelThinking(session, text) {
+  if (!text) return
+  const agent = ensureAgent(session)
+  const last = agent.segments[agent.segments.length - 1]
+  if (last && last.type === 'thinking') last.text += text
+  else agent.segments.push({ type: 'thinking', text })
+  session.updatedAt = new Date().toISOString()
+}
+
+function applyModelToolResult(session, name, detail) {
+  const agent = ensureAgent(session)
+  for (let i = agent.segments.length - 1; i >= 0; i--) {
+    const seg = agent.segments[i]
+    if (seg.type === 'tool' && seg.name === name && !seg.result) {
+      seg.result = detail
+      break
+    }
+  }
+  session.updatedAt = new Date().toISOString()
+}
+
 function appendModelTool(session, name, detail) {
   const agent = ensureAgent(session)
   const kind = toolKind(name)
@@ -1265,7 +1337,9 @@ function handleEventFor(id, event, payload) {
   if (!session) return
 
   if (event === 'text') appendModelText(session, payload.text)
+  else if (event === 'thinking') appendModelThinking(session, payload.text)
   else if (event === 'tool') appendModelTool(session, payload.name, payload.detail)
+  else if (event === 'tool_result') applyModelToolResult(session, payload.name, payload.detail)
   else if (event === 'notice') appendModelNote(session, payload.message, 'notice')
   else if (event === 'error') {
     appendModelNote(session, payload.message, 'error')
