@@ -6,7 +6,9 @@ Works today: the token comes from the normal Freebuff sign-in through the `cli/`
 
 Sessions are saved on this PC as one JSON file per session in `.data/sessions` inside this `client` folder, next to `server.ts`. The folder is created on demand and is listed in `client/.gitignore`. Each session keeps its project folder, title, messages, tool events, and the engine conversation state. A refresh or a server restart keeps the chat. "New session" starts a fresh engine conversation. A running job keeps going when another session is opened, and Stop stops only that session's job. If an old session has no saved engine state (for example a chat that was signed out), the reply says so before it starts a new conversation.
 
-Not done yet: there is no sign-in page inside the app, so a missing token only shows a dim signed-out line; there is no model picker or file browser; no live prompt has been sent from this workspace.
+Works today: the composer model chip opens a menu of models from `/api/models`. The menu marks free models, has a tick on the chosen one, and saves the choice in localStorage. When signed in, the list comes from the Freebuff account model catalog; when signed out or the catalog is unavailable, the page shows a small fixed free list. The chosen model goes to `/api/chat`; a missing model uses DeepSeek V4.1 Flash, and a model the account may not use gives a 400 error without starting a run.
+
+Not done yet: there is no sign-in page inside the app, so a missing token only shows a dim signed-out line; there is no file browser; no live prompt has been sent from this workspace.
 
 ## Run on Windows
 

@@ -137,13 +137,35 @@
                       <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
                     </svg>
                   </span>
-                  <span class="chip model" title="Model is fixed to the free DeepSeek Flash agent">
-                    DeepSeek V4.1 Flash
-                    <span class="free-tag">Free</span>
-                    <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
-                      <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
-                    </svg>
-                  </span>
+                  <div class="model-area">
+                    <button
+                      class="chip model"
+                      id="modelBtn"
+                      type="button"
+                      aria-haspopup="menu"
+                      aria-expanded="false"
+                      aria-controls="modelMenu"
+                      title="Choose a model"
+                    >
+                      <span class="model-name" id="modelName">DeepSeek V4.1 Flash</span>
+                      <span class="free-tag" id="modelFree">Free</span>
+                      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">
+                        <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />
+                      </svg>
+                    </button>
+                    <div
+                      class="model-menu"
+                      id="modelMenu"
+                      role="menu"
+                      aria-label="Model"
+                      hidden
+                    >
+                      <div class="model-list" id="modelList"></div>
+                      <p class="model-note" id="modelNote">
+                        Freebuff gives these models to your account.
+                      </p>
+                    </div>
+                  </div>
                   <span class="composer-spacer"></span>
                   <button id="send" class="send-btn" type="submit" aria-label="Send">
                     <svg class="ico" viewBox="0 0 16 16" aria-hidden="true">

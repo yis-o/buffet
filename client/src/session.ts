@@ -1,24 +1,11 @@
-import { randomUUID } from 'node:crypto'
-
-import {
-  FREEBUFF_CLI_CLAIM_PREFIX,
-  FREEBUFF_DESKTOP_ATTEMPT_HEADER,
-  FREEBUFF_PURCHASE_CONTINUITY_HEADER,
-} from '@codebuff/common/constants/freebuff-desktop-sessions'
-import {
-  FREEBUFF_DEEPSEEK_V4_FLASH_MODEL_ID,
-  FREEBUFF_INSTANCE_HEADER,
-  FREEBUFF_MODEL_HEADER,
-  FREEBUFF_MULTI_SESSION_HEADER,
-  FREEBUFF_SESSION_ADMISSION_PATH,
-  FREEBUFF_WALLET_SPEND_LIMIT_HEADER,
-} from '@codebuff/common/constants/freebuff-models'
+import { FREEBUFF_DEEPSEEK_V4_FLASH_MODEL_ID } from '@codebuff/common/constants/freebuff-models'
 
 /**
  * Claim and release a free session. This is the one step the SDK does not do
  * itself: the hosted free tier answers a completions call with
  * `waiting_room_required` until a client claims a slot. Same POST the Freebuff
- * client makes, with the shared header names.
+ * client makes, with the shared header names, model catalog and device
+ * signature support.
  *
  * Shared by `tools/probe.ts` and `client/server.ts` so there is one copy.
  */
@@ -28,10 +15,12 @@ export const FREEBUFF_SESSION_PATH = '/api/v1/freebuff/session'
 
 export interface FreeSessionOptions {
   token: string
-  /** Hosted backend root. Defaults to the build's app URL. */
+  /** Hosted backend root. Kept for callers; the CLI helpers use build config. */
   baseUrl?: string
   /** Lets Stop cancel a claim that is still waiting for an answer. */
   signal?: AbortSignal
+  /** Catalog key or compiled model id. Omitted: today's DeepSeek default. */
+  model?: string
 }
 
 /** The backend root the session API and the SDK both talk to. */
@@ -42,52 +31,46 @@ export function appBaseUrl(): string {
 export async function claimFreeSession(
   options: FreeSessionOptions,
 ): Promise<string> {
-  const { token } = options
-  const base = options.baseUrl ?? appBaseUrl()
-  const instanceId = `${FREEBUFF_CLI_CLAIM_PREFIX}${randomUUID()}`
-  const response = await fetch(`${base}${FREEBUFF_SESSION_ADMISSION_PATH}`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      [FREEBUFF_MODEL_HEADER]: FREEBUFF_DEEPSEEK_V4_FLASH_MODEL_ID,
-      [FREEBUFF_WALLET_SPEND_LIMIT_HEADER]: 'session',
-      [FREEBUFF_MULTI_SESSION_HEADER]: '1',
-      [FREEBUFF_PURCHASE_CONTINUITY_HEADER]: '1',
-      [FREEBUFF_INSTANCE_HEADER]: instanceId,
-      [FREEBUFF_DESKTOP_ATTEMPT_HEADER]: instanceId.slice(
-        FREEBUFF_CLI_CLAIM_PREFIX.length,
-      ),
-    },
+  const { callFreebuffSession } = await import(
+    '../../cli/src/utils/freebuff-session-api'
+  )
+  const { newFreebuffCliInstanceId } = await import(
+    '../../cli/src/utils/freebuff-session-identity'
+  )
+
+  const instanceId = newFreebuffCliInstanceId()
+  const result = await callFreebuffSession('POST', options.token, {
+    instanceId,
+    multiSession: true,
+    model: options.model ?? FREEBUFF_DEEPSEEK_V4_FLASH_MODEL_ID,
     signal: options.signal,
   })
-  const text = await response.text()
-  if (!response.ok) {
-    throw new Error(`Admission failed (${response.status}):\n${text}`)
+
+  if (result.status === 'active' && result.instanceId) {
+    return result.instanceId
   }
-  const body = JSON.parse(text) as {
-    status?: string
-    instanceId?: string
-    message?: string
-  }
-  if (body.status !== 'active' || !body.instanceId) {
-    throw new Error(
-      `Admission did not start a session (${body.status ?? 'unknown'})` +
-        (body.message ? `: ${body.message}` : ''),
-    )
-  }
-  return body.instanceId
+
+  const detail =
+    'message' in result && typeof result.message === 'string'
+      ? result.message.trim()
+      : ''
+  const status = String(result.status || 'unknown').replace(/_/g, ' ')
+  throw new Error(detail || `Freebuff did not start a session (${status}).`)
 }
 
 /** Give up this client's own claim. A refusal is ignored. */
 export async function releaseFreeSession(
   options: FreeSessionOptions & { instanceId: string },
 ): Promise<void> {
-  const base = options.baseUrl ?? appBaseUrl()
-  await fetch(`${base}${FREEBUFF_SESSION_PATH}`, {
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${options.token}`,
-      [FREEBUFF_INSTANCE_HEADER]: options.instanceId,
-    },
-  }).catch(() => {})
+  try {
+    const { callFreebuffSession } = await import(
+      '../../cli/src/utils/freebuff-session-api'
+    )
+    await callFreebuffSession('DELETE', options.token, {
+      instanceId: options.instanceId,
+      multiSession: true,
+    })
+  } catch {
+    // A refusal is ignored, as before.
+  }
 }

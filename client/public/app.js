@@ -24,6 +24,12 @@ const promptBox = $('prompt')
 const plusBtn = $('plusBtn')
 const sendButton = $('send')
 const stopButton = $('stop')
+const modelBtn = $('modelBtn')
+const modelNameEl = $('modelName')
+const modelFreeEl = $('modelFree')
+const modelMenu = $('modelMenu')
+const modelList = $('modelList')
+const modelNote = $('modelNote')
 
 const projectBtn = $('projectBtn')
 const projectMenu = $('projectMenu')
@@ -64,7 +70,14 @@ const deleteConfirm = $('deleteConfirm')
 
 const FOLDER_KEY = 'buffet.folder'
 const LAST_KEY = 'buffet.lastSession'
+const MODEL_KEY = 'buffet.model'
 const SESSIONS_NOTE_DEFAULT = sessionsNote.textContent.trim()
+const FALLBACK_MODEL = {
+  id: 'deepseek/deepseek-v4-flash',
+  name: 'DeepSeek V4.1 Flash',
+  shortName: 'DeepSeek V4.1 Flash',
+  free: true,
+}
 
 function zeroTools() {
   return { command: 0, read: 0, edit: 0, list: 0, search: 0, web: 0, other: 0 }
@@ -97,6 +110,12 @@ let noteTimer = null
 let renderTimer = null
 let pendingRenameId = null
 let pendingDeleteId = null
+let models = []
+let modelsLoaded = false
+let modelSource = 'fixed'
+let defaultModelId = ''
+let currentModelId = readSavedModel()
+let modelNoteText = 'Freebuff gives these models to your account.'
 
 /* ---------- Icons ---------- */
 
@@ -112,6 +131,7 @@ const ICONS = {
   dots: '<circle cx="3.2" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1" fill="currentColor" stroke="none"/><circle cx="12.8" cy="8" r="1" fill="currentColor" stroke="none"/>',
   rename: '<path d="M3 13l.7-3 6.6-6.6 2.3 2.3L6 12.3z"/><path d="m9.6 4.4 2.3 2.3"/>',
   trash: '<path d="M3.5 4.5h9M6.5 4.5V3h3v1.5M5 4.5l.5 8h5l.5-8"/>',
+  check: '<path d="m3.2 8.3 3.1 3.1 6.5-7"/>',
 }
 
 function icon(name) {
@@ -154,6 +174,147 @@ function readLastSession() {
   } catch {
     return ''
   }
+}
+
+/* ---------- Model chip and menu ---------- */
+
+function readSavedModel() {
+  try {
+    return localStorage.getItem(MODEL_KEY) || ''
+  } catch {
+    return ''
+  }
+}
+
+function storeModel(id) {
+  try {
+    if (id) localStorage.setItem(MODEL_KEY, id)
+    else localStorage.removeItem(MODEL_KEY)
+  } catch {}
+}
+
+function currentModel() {
+  const found = currentModelId
+    ? models.find((model) => model.id === currentModelId)
+    : null
+  if (found) return found
+  if (!modelsLoaded && currentModelId === FALLBACK_MODEL.id) {
+    return FALLBACK_MODEL
+  }
+  const preferred =
+    models.find((model) => model.id === defaultModelId) ||
+    models.find((model) => model.id === FALLBACK_MODEL.id) ||
+    models[0]
+  if (preferred) return preferred
+  return FALLBACK_MODEL
+}
+
+function ensureCurrentModel() {
+  if (!models.length) return
+  if (currentModelId && models.some((model) => model.id === currentModelId)) {
+    return
+  }
+  const preferred =
+    models.find((model) => model.id === defaultModelId) ||
+    models.find((model) => model.id === FALLBACK_MODEL.id) ||
+    models[0]
+  if (preferred) {
+    currentModelId = preferred.id
+    storeModel(currentModelId)
+  }
+}
+
+function renderModelChip() {
+  const model = currentModel()
+  const fullName = model.name || model.shortName || 'Model'
+  const shortName = model.shortName || fullName
+  modelNameEl.textContent = shortName
+  modelFreeEl.hidden = !model.free
+  modelBtn.title = `Model: ${fullName}`
+  modelBtn.setAttribute('aria-label', `Model: ${fullName}. Choose a model`)
+}
+
+function closeModelMenu() {
+  if (modelMenu.hidden) return
+  modelMenu.hidden = true
+  modelBtn.setAttribute('aria-expanded', 'false')
+}
+
+function renderModelMenu() {
+  modelList.textContent = ''
+  if (!models.length) {
+    modelList.append(
+      el('div', 'model-empty', modelsLoaded ? 'No models are available.' : 'Loading models...'),
+    )
+  } else {
+    for (const model of models) {
+      const button = el('button', 'model-option')
+      button.type = 'button'
+      button.setAttribute('role', 'menuitemradio')
+      button.setAttribute('aria-checked', String(model.id === currentModelId))
+      button.append(el('span', 'model-option-name', model.name || model.shortName))
+      if (model.free) button.append(el('span', 'free-tag', 'Free'))
+      const tick = el('span', 'model-tick')
+      if (model.id === currentModelId) tick.append(icon('check'))
+      button.append(tick)
+      button.addEventListener('click', () => chooseModel(model.id))
+      modelList.append(button)
+    }
+  }
+  modelNote.textContent = modelNoteText
+}
+
+function chooseModel(id) {
+  currentModelId = id
+  storeModel(id)
+  closeModelMenu()
+  renderModelChip()
+  renderModelMenu()
+}
+
+function openModelMenu() {
+  renderModelMenu()
+  modelMenu.hidden = false
+  modelBtn.setAttribute('aria-expanded', 'true')
+  if (!modelsLoaded) void loadModels()
+}
+
+async function loadModels() {
+  try {
+    const response = await fetch('/api/models')
+    if (response.status === 401) {
+      window.location.href = '/login'
+      return
+    }
+    if (!response.ok) throw new Error('Model list request failed.')
+    const data = await response.json()
+    if (!data || !Array.isArray(data.models) || data.models.length === 0) {
+      throw new Error('Model list is empty.')
+    }
+    models = data.models.map((model) => ({
+      id: String(model.id || ''),
+      name: String(model.name || model.shortName || model.id || ''),
+      shortName: String(model.shortName || model.name || model.id || ''),
+      free: Boolean(model.free),
+    })).filter((model) => model.id)
+    if (!models.length) throw new Error('Model list is empty.')
+    defaultModelId =
+      typeof data.defaultModel === 'string' ? data.defaultModel : ''
+    modelSource = data.source === 'account' ? 'account' : 'fixed'
+    modelNoteText =
+      typeof data.note === 'string' && data.note
+        ? data.note
+        : 'Freebuff gives these models to your account.'
+  } catch {
+    models = [{ ...FALLBACK_MODEL }]
+    defaultModelId = FALLBACK_MODEL.id
+    modelSource = 'fixed'
+    modelNoteText = 'Freebuff gives these models to your account.'
+  }
+  modelsLoaded = true
+  ensureCurrentModel()
+  renderModelChip()
+  renderModelMenu()
 }
 
 function applyFolder(path, options = {}) {
@@ -282,6 +443,7 @@ function showView(name) {
   menuBtn.classList.toggle('active', name === 'sessions')
   menuBtn.setAttribute('aria-expanded', String(name === 'sessions'))
   closeProjectMenu()
+  closeModelMenu()
   closeSessionMenus()
   if (name !== 'sessions') lastMain = name
   if (name === 'session') renderCurrentSession(true)
@@ -1029,7 +1191,12 @@ async function startStream(id, prompt, cwd) {
     const response = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ prompt, cwd, sessionId: id }),
+      body: JSON.stringify({
+        prompt,
+        cwd,
+        sessionId: id,
+        ...(currentModelId ? { model: currentModelId } : {}),
+      }),
     })
 
     if (response.status === 401) {
@@ -1416,8 +1583,12 @@ async function loadStatus() {
 }
 
 async function init() {
+  currentModelId = currentModelId || readSavedModel()
   await loadStatus()
-  await refreshSessions()
+  await Promise.all([loadModels(), refreshSessions()])
+  ensureCurrentModel()
+  renderModelChip()
+  renderModelMenu()
   const last = readLastSession()
   if (last && sessions.some((item) => item.id === last)) {
     await openSession(last)
@@ -1459,6 +1630,11 @@ stopButton.addEventListener('click', () => {
 
 plusBtn.addEventListener('click', () => promptBox.focus())
 
+modelBtn.addEventListener('click', () => {
+  if (modelMenu.hidden) openModelMenu()
+  else closeModelMenu()
+})
+
 projectBtn.addEventListener('click', () => {
   if (projectMenu.hidden) openProjectMenu()
   else closeProjectMenu()
@@ -1489,6 +1665,7 @@ document.addEventListener('click', (event) => {
     closeProjectMenu()
   }
   if (!event.target.closest('.session-row')) closeSessionMenus()
+  if (!event.target.closest('.model-area')) closeModelMenu()
 })
 
 document.addEventListener('keydown', (event) => {
@@ -1497,6 +1674,7 @@ document.addEventListener('keydown', (event) => {
   else if (!renameDialog.hidden) closeRenameDialog()
   else if (!projectDialog.hidden) closeProjectDialog()
   else if (!projectMenu.hidden) closeProjectMenu()
+  else if (!modelMenu.hidden) closeModelMenu()
   else closeSessionMenus()
 })
 

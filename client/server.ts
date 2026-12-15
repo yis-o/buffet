@@ -182,6 +182,23 @@ async function handleStatus(): Promise<Response> {
   })
 }
 
+async function handleModels(): Promise<Response> {
+  try {
+    const { getModels } = await import('./src/models')
+    const data = await getModels()
+    return new Response(JSON.stringify(data), {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        // The list itself is cached in memory for a short time.
+        'cache-control': 'private, max-age=30',
+      },
+    })
+  } catch {
+    return json({ error: 'Could not load the model list.' }, 500)
+  }
+}
+
 async function handleListSessions(): Promise<Response> {
   const records = await listSessionRecords()
   const list = records
@@ -286,6 +303,7 @@ async function handleChat(request: Request): Promise<Response> {
     prompt?: unknown
     cwd?: unknown
     sessionId?: unknown
+    model?: unknown
   }
   const prompt = typeof fields.prompt === 'string' ? fields.prompt.trim() : ''
   const cwd = typeof fields.cwd === 'string' ? fields.cwd.trim() : ''
@@ -293,6 +311,27 @@ async function handleChat(request: Request): Promise<Response> {
     typeof fields.sessionId === 'string' ? fields.sessionId.trim() : ''
 
   if (!prompt) return json({ error: 'Type a message first.' }, 400)
+  if (
+    fields.model !== undefined &&
+    fields.model !== null &&
+    typeof fields.model !== 'string'
+  ) {
+    return json({ error: 'The model must be a string.' }, 400)
+  }
+  const requestedModel =
+    typeof fields.model === 'string' ? fields.model.trim() : ''
+
+  // Check the model before touching the session or starting a run. A missing
+  // model keeps today's DeepSeek V4.1 Flash default.
+  const { resolveModelChoice } = await import('./src/models')
+  let model
+  try {
+    const choice = await resolveModelChoice(requestedModel || undefined)
+    if (!choice.ok) return json({ error: choice.error }, 400)
+    model = choice.model
+  } catch {
+    return json({ error: 'Could not check the model list.' }, 500)
+  }
 
   let session: SessionRecord
   let createdFresh = false
@@ -441,7 +480,11 @@ async function handleChat(request: Request): Promise<Response> {
         )
         releaseClaim = releaseFreeSession
         try {
-          instanceId = await claimFreeSession({ token, signal: abort.signal })
+          instanceId = await claimFreeSession({
+            token,
+            signal: abort.signal,
+            model: model.id,
+          })
         } catch (error) {
           if (abort.signal.aborted) {
             addNote(session, 'Stopped.', 'notice')
@@ -477,6 +520,7 @@ async function handleChat(request: Request): Promise<Response> {
             cwd: session.project,
             prompt,
             instanceId,
+            modelId: model.id,
             signal: abort.signal,
             previousRun: session.runState,
             onText: (text) => {
@@ -737,6 +781,7 @@ const server = Bun.serve({
       const file = PAGE_FILES[url.pathname]
       if (file) return serveFile(file)
       if (url.pathname === '/api/status') return handleStatus()
+      if (url.pathname === '/api/models') return handleModels()
       if (url.pathname === '/api/sessions') return handleListSessions()
       const match = url.pathname.match(SESSION_ROUTE)
       if (match) return handleGetSession(decodeURIComponent(match[1]))
