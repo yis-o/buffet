@@ -505,6 +505,7 @@ async function handleChat(request: Request): Promise<Response> {
             token,
             signal: abort.signal,
             model: model.id,
+            modelName: model.name,
           })
         } catch (error) {
           if (abort.signal.aborted) {
