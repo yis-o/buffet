@@ -43,8 +43,16 @@ import {
 export interface TurnHandlers {
   /** Text of the reply, in pieces as it arrives. */
   onText: (text: string) => void
+  /**
+   * The model's thinking text, in pieces as it arrives. The stream carries
+   * it live before the tool calls of the same step, so the page can show
+   * thinking and tools in the order they happened.
+   */
+  onThinking?: (text: string) => void
   /** A tool the agent is calling, with a short one-line detail. */
-  onTool: (name: string, detail: string) => void
+  onTool: (name: string, detail: string, toolCallId: string) => void
+  /** A tool's result, matched to its call by id. `detail` is a short summary. */
+  onToolResult?: (toolCallId: string, toolName: string, detail: string) => void
   /** A recoverable notice (retry, recovered error). Not a failed turn. */
   onNotice: (message: string) => void
 }
@@ -110,6 +118,43 @@ function toolDetail(input: Record<string, unknown>): string {
     }
   }
   return ''
+}
+
+/**
+ * Short one-line summary of a tool result, for the expanded list. Output
+ * parts are json or media; json values are read for a plain count or message
+ * only, and the text is capped so a big result cannot flood the page.
+ */
+export function toolResultDetail(output: unknown): string {
+  const parts = Array.isArray(output) ? output : []
+  const texts: string[] = []
+  const walk = (value: unknown, depth: number): void => {
+    if (depth > 3 || texts.length > 6) return
+    if (typeof value === 'string') {
+      if (value.trim()) texts.push(value.trim())
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, depth + 1)
+      return
+    }
+    if (value && typeof value === 'object') {
+      const record = value as Record<string, unknown>
+      for (const key of ['message', 'error', 'output', 'result', 'content', 'files', 'paths', 'entries', 'count']) {
+        if (key in record) walk(record[key], depth + 1)
+      }
+    }
+  }
+  for (const part of parts) {
+    if (!part || typeof part !== 'object') continue
+    const record = part as Record<string, unknown>
+    if (record.type === 'json') walk(record.value, 0)
+    else if (record.type === 'media') texts.push('[media]')
+  }
+  const joined = texts.join(' ')
+  if (!joined) return ''
+  const flat = joined.replace(/\s+/g, ' ')
+  return flat.length > 160 ? `${flat.slice(0, 157)}...` : flat
 }
 
 export async function runTurn(options: TurnOptions): Promise<RunState> {
@@ -198,10 +243,19 @@ export async function runTurn(options: TurnOptions): Promise<RunState> {
     },
     handleStreamChunk: (chunk) => {
       if (typeof chunk === 'string') options.onText(chunk)
+      else if (chunk.type === 'reasoning_chunk') options.onThinking?.(chunk.chunk)
+      // Subagent text is not the root reply; the page shows root thinking
+      // and tools only.
     },
     handleEvent: (event) => {
       if (event.type === 'tool_call') {
-        options.onTool(event.toolName, toolDetail(event.input))
+        options.onTool(event.toolName, toolDetail(event.input), event.toolCallId)
+      } else if (event.type === 'tool_result') {
+        options.onToolResult?.(
+          event.toolCallId,
+          event.toolName,
+          toolResultDetail(event.output),
+        )
       } else if (event.type === 'error') {
         // A `source` means the run is retrying on its own; say so, keep going.
         options.onNotice(

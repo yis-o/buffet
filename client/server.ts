@@ -148,6 +148,41 @@ function addText(session: SessionRecord, text: string): void {
   touch(session)
 }
 
+function addThinking(session: SessionRecord, text: string): void {
+  if (!text) return
+  const agent = ensureAgent(session)
+  const last = agent.segments[agent.segments.length - 1]
+  if (last && last.type === 'thinking') last.text += text
+  else agent.segments.push({ type: 'thinking', text })
+  touch(session)
+}
+
+/** Tool call ids by segment index, so a result lands on its own call. */
+const toolCallIds = new Map<string, string>()
+
+function markToolCallId(sessionId: string, segmentKey: string, id: string): void {
+  if (id) toolCallIds.set(`${sessionId}:${segmentKey}`, id)
+}
+
+function addToolResult(
+  session: SessionRecord,
+  toolCallId: string,
+  detail: string,
+): void {
+  if (!toolCallId) return
+  const agent = ensureAgent(session)
+  for (const [key, id] of toolCallIds) {
+    if (id !== toolCallId || !key.startsWith(`${session.id}:`)) continue
+    const index = Number(key.slice(session.id.length + 1))
+    const segment = agent.segments[index]
+    if (segment && segment.type === 'tool') {
+      segment.result = detail
+      touch(session)
+    }
+    return
+  }
+}
+
 function addTool(session: SessionRecord, name: string, detail: string): void {
   const agent = ensureAgent(session)
   agent.segments.push({ type: 'tool', name, detail })
@@ -582,10 +617,23 @@ async function handleChat(request: Request): Promise<Response> {
               queueSave()
               send('text', { text })
             },
-            onTool: (name, detail) => {
+            onThinking: (text) => {
+              addThinking(session, text)
+              queueSave()
+              send('thinking', { text })
+            },
+            onTool: (name, detail, toolCallId) => {
               addTool(session, name, detail)
+              const lastMsg = session.messages[session.messages.length - 1]!
+              const segLen = lastMsg.role === 'agent' ? lastMsg.segments.length : 0
+              markToolCallId(session.id, String(segLen - 1), toolCallId)
               queueSave()
               send('tool', { name, detail })
+            },
+            onToolResult: (toolCallId, toolName, detail) => {
+              addToolResult(session, toolCallId, detail)
+              queueSave()
+              send('tool_result', { name: toolName, detail })
             },
             onNotice: (message) => {
               addNote(session, message, 'notice')

@@ -19,7 +19,8 @@ export interface ToolCounts {
 
 export type AgentSegment =
   | { type: 'text'; text: string }
-  | { type: 'tool'; name: string; detail: string }
+  | { type: 'thinking'; text: string }
+  | { type: 'tool'; name: string; detail: string; result?: string }
   | { type: 'note'; text: string; kind: 'notice' | 'error' }
 
 export type StoredMessage =
